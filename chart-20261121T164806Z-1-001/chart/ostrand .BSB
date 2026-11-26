@@ -1,0 +1,11 @@
+!Copyright                                     
+CHT/NA=524 Östrand                             
+    NU=ostrand 
+CHF/GENERAL
+CED/SE=1,RE=1,ED=01/11/08
+VER/1.1
+CHK/1,ostrand _1
+CGD/Bottenhavet
+ORG/Sjöfartsverket
+K01/NA=524 Östrand                             ,NU=ostrand _1,TY=BASE,FN=ostrand _1.KAP
+

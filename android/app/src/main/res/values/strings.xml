@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SeaChart</string>
+    <string name="title_activity_main">SeaChart</string>
+    <string name="package_name">com.seachart.app</string>
+    <string name="custom_url_scheme">com.seachart.app</string>
+</resources>

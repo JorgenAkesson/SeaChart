@@ -1,0 +1,412 @@
+import { ChartLayer, unionBounds, type Bounds, type LayerSpec, type ViewTransform } from './ChartLayer';
+import { SEA_COLOR } from './ChartRenderer';
+import { latLonToWorld, nauticalScaleBar, unwrapLon, verticalMapSpanNm, type NauticalScaleBar } from './georef';
+import { validPosition, type ChartPosition } from './position';
+import { chartAllowedAtSpan, DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './zoomVisibility';
+
+/** Maximum zoom: device-independent pixels per chart pixel of the most detailed chart. */
+const MAX_PIXEL_ZOOM = 16;
+const DOUBLE_TAP_MS = 350;
+const FRAME_BUDGET_MS = 12;
+
+type Point = { x: number; y: number };
+
+export interface ZoomState {
+  factor: number;
+  min: number;
+  max: number;
+  verticalNm?: number;
+}
+
+/**
+ * Owns the chart canvas: the layer stack, sizing, the draw loop and touch/mouse interaction
+ * (drag to pan, pinch / wheel / double-tap to zoom). All charts share one world coordinate
+ * system (see georef.ts), so overlapping charts are drawn on top of each other.
+ */
+export class ChartViewport {
+  /** Called after each drawn frame with the world point at the centre of the view. */
+  onDraw?: (center: Point, geo: boolean, zoom: ZoomState, scaleBar?: NauticalScaleBar) => void;
+  onLayerReady?: (id: string, decodeMs: number) => void;
+  onLayerError?: (id: string, message: string) => void;
+
+  /** Bottom to top. */
+  private layers: ChartLayer[] = [];
+  private view: ViewTransform | null = null;
+  private position: ChartPosition | undefined;
+  private simulatedPosition = false;
+  private zoomVisibility: ZoomVisibilitySettings = DEFAULT_ZOOM_VISIBILITY;
+  private size = { w: 0, h: 0 };
+  private frame = 0;
+  private readonly pointers = new Map<number, Point>();
+  private tap: (Point & { t: number; moved: boolean }) | null = null;
+  private lastTap: (Point & { t: number }) | null = null;
+  private readonly observer: ResizeObserver;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly container: HTMLElement;
+
+  constructor(canvas: HTMLCanvasElement, container: HTMLElement) {
+    this.canvas = canvas;
+    this.container = container;
+    this.observer = new ResizeObserver(this.resize);
+    this.observer.observe(container);
+    canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('pointermove', this.onPointerMove);
+    canvas.addEventListener('pointerup', this.onPointerUp);
+    canvas.addEventListener('pointercancel', this.onPointerUp);
+    this.resize();
+  }
+
+  destroy() {
+    this.observer.disconnect();
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
+    cancelAnimationFrame(this.frame);
+    for (const layer of this.layers) layer.destroy();
+    this.layers = [];
+  }
+
+  /**
+   * Syncs the layer stack with `specs` (bottom to top): starts decoding new charts, frees
+   * removed ones and applies order/visibility. Zooms to newly added charts.
+   */
+  setLayers(specs: LayerSpec[]) {
+    const existing = new Map(this.layers.map((l) => [l.id, l]));
+    const added: ChartLayer[] = [];
+    const next: ChartLayer[] = [];
+    for (const spec of specs) {
+      let layer = existing.get(spec.id);
+      if (layer) {
+        existing.delete(spec.id);
+        layer.chart = spec.chart;
+        layer.setVisible(spec.visible);
+      } else {
+        try {
+          layer = new ChartLayer(spec, this.handleReady, this.handleError);
+        } catch (e) {
+          const id = spec.id;
+          queueMicrotask(() => this.onLayerError?.(id, e instanceof Error ? e.message : String(e)));
+          continue;
+        }
+        added.push(layer);
+      }
+      next.push(layer);
+    }
+    for (const layer of existing.values()) layer.destroy();
+
+    const wasEmpty = !this.view;
+    this.layers = next;
+    if (!next.length) this.view = null;
+    else if (wasEmpty) this.fit();
+    else if (added.length) this.fitBounds(unionBounds(added.map((l) => l.bounds)));
+    this.requestDraw();
+  }
+
+  /** Fits all visible charts (or all charts if none is visible) into the view. */
+  fit() {
+    const visible = this.visibleLayers;
+    this.fitBounds(unionBounds((visible.length ? visible : this.layers).map((l) => l.bounds)));
+  }
+
+  fitLayer(id: string) {
+    this.fitBounds(this.layers.find((l) => l.id === id)?.bounds);
+  }
+
+  zoomCenter(factor: number) {
+    this.zoomAt(factor, this.size.w / 2, this.size.h / 2);
+  }
+
+  setZoomFactor(factor: number) {
+    if (!this.view) return;
+    this.zoomCenter(factor * this.fitScale / this.view.scale);
+  }
+
+  setZoomVisibility(settings: ZoomVisibilitySettings) {
+    this.zoomVisibility = settings;
+    this.requestDraw();
+  }
+
+  private get visibleLayers(): ChartLayer[] {
+    const verticalNm = this.verticalNm;
+    return this.layers.filter((layer) => layer.visible &&
+      chartAllowedAtSpan(layer.chart, verticalNm, this.zoomVisibility));
+  }
+
+  private get verticalNm(): number | undefined {
+    if (!this.view || !this.layers.length || !this.layers.every((layer) => layer.geo)) return undefined;
+    return verticalMapSpanNm(-this.view.oy / this.view.scale, (this.size.h - this.view.oy) / this.view.scale);
+  }
+
+  setPosition(position: ChartPosition | undefined, simulated = false): boolean {
+    this.position = position;
+    this.simulatedPosition = simulated;
+    this.requestDraw();
+    return position ? this.positionInBounds(position) : false;
+  }
+
+  centerPosition() {
+    if (!this.position || !validPosition(this.position) || !this.view || !this.positionInBounds(this.position)) return;
+    const point = this.positionWorld(this.position);
+    this.setView({
+      ...this.view,
+      ox: this.size.w / 2 - point.x * this.view.scale,
+      oy: this.size.h / 2 - point.y * this.view.scale,
+    });
+  }
+
+  private positionWorld(position: ChartPosition): Point {
+    const center = this.view ? (this.size.w / 2 - this.view.ox) / this.view.scale : position.longitude;
+    return latLonToWorld(position.latitude, unwrapLon(position.longitude, center));
+  }
+
+  private positionInBounds(position: ChartPosition): boolean {
+    const point = this.positionWorld(position);
+    return this.visibleLayers.some((layer) => layer.geo &&
+      point.x >= layer.bounds.x0 && point.x <= layer.bounds.x1 &&
+      point.y >= layer.bounds.y0 && point.y <= layer.bounds.y1);
+  }
+
+  private handleReady = (layer: ChartLayer) => {
+    this.onLayerReady?.(layer.id, layer.decodeMs ?? 0);
+    this.requestDraw();
+  };
+
+  private handleError = (layer: ChartLayer, message: string) => {
+    this.onLayerError?.(layer.id, message);
+  };
+
+  private get allBounds(): Bounds | undefined {
+    return unionBounds(this.layers.map((l) => l.bounds));
+  }
+
+  private fitBounds(b: Bounds | undefined) {
+    if (!b) return;
+    const { w, h } = this.size;
+    const bw = Math.max(b.x1 - b.x0, 1e-9);
+    const bh = Math.max(b.y1 - b.y0, 1e-9);
+    const scale = Math.min(w / bw, h / bh) || 1;
+    this.view = { scale, ox: w / 2 - ((b.x0 + b.x1) / 2) * scale, oy: h / 2 - ((b.y0 + b.y1) / 2) * scale };
+    this.setView(this.view);
+  }
+
+  private get fitScale(): number {
+    const b = this.allBounds;
+    if (!b) return 1;
+    return Math.min(this.size.w / (b.x1 - b.x0), this.size.h / (b.y1 - b.y0)) || 1;
+  }
+
+  private scaleLimits(): [number, number] {
+    if (!this.layers.length) return [1, 1];
+    const fitScale = this.fitScale;
+    const max = MAX_PIXEL_ZOOM * Math.max(...this.layers.map((l) => l.density));
+    return [Math.min(fitScale / 2, max), Math.max(max, fitScale)];
+  }
+
+  private requestDraw() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      this.draw();
+    });
+  }
+
+  private draw() {
+    const ctx = this.canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    const { view } = this;
+    if (!this.layers.length || !view) {
+      drawPlaceholder(ctx, this.size.w, this.size.h, dpr);
+      return;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = SEA_COLOR;
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    const deadline = performance.now() + FRAME_BUDGET_MS;
+    let complete = true;
+    const visibleLayers = this.visibleLayers;
+    for (const layer of visibleLayers) {
+      if (!layer.draw(ctx, view, dpr, deadline)) complete = false;
+    }
+    if (this.position && validPosition(this.position) && this.positionInBounds(this.position)) {
+      const point = this.positionWorld(this.position);
+      const x = (point.x * view.scale + view.ox) * dpr;
+      const y = (point.y * view.scale + view.oy) * dpr;
+      drawPositionIcon(ctx, x, y, dpr, this.simulatedPosition);
+    }
+    if (!complete) this.requestDraw();
+    const [min, max] = this.scaleLimits();
+    const fitScale = this.fitScale;
+    const center = { x: (this.size.w / 2 - view.ox) / view.scale, y: (this.size.h / 2 - view.oy) / view.scale };
+    const scaleBar = visibleLayers.length > 0 && visibleLayers.every((layer) => layer.geo)
+      ? nauticalScaleBar(center.y, view.scale, Math.min(160, this.size.w - 128))
+      : undefined;
+    this.onDraw?.(
+      center,
+      this.layers[0].geo,
+      { factor: view.scale / fitScale, min: min / fitScale, max: max / fitScale, verticalNm: this.verticalNm },
+      scaleBar,
+    );
+  }
+
+  /** Sizes the canvas in device pixels, keeping the same chart point at the centre. */
+  private resize = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const { clientWidth: w, clientHeight: h } = this.container;
+    const old = this.size;
+    const v = this.view;
+    if (v && old.w && old.h) {
+      const cx = (old.w / 2 - v.ox) / v.scale;
+      const cy = (old.h / 2 - v.oy) / v.scale;
+      this.view = { scale: v.scale, ox: w / 2 - cx * v.scale, oy: h / 2 - cy * v.scale };
+    }
+    this.size = { w, h };
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+    this.draw();
+  };
+
+  /** Keeps the screen centre on the charts so they can't be panned out of sight. */
+  private setView(v: ViewTransform) {
+    const b = this.allBounds;
+    if (!b) return;
+    const { w, h } = this.size;
+    this.view = {
+      scale: v.scale,
+      ox: Math.min(w / 2 - b.x0 * v.scale, Math.max(w / 2 - b.x1 * v.scale, v.ox)),
+      oy: Math.min(h / 2 - b.y0 * v.scale, Math.max(h / 2 - b.y1 * v.scale, v.oy)),
+    };
+    this.requestDraw();
+  }
+
+  private zoomAt(factor: number, px: number, py: number) {
+    const v = this.view;
+    if (!v) return;
+    const [min, max] = this.scaleLimits();
+    const scale = Math.min(max, Math.max(min, v.scale * factor));
+    const k = scale / v.scale;
+    this.setView({ scale, ox: px - (px - v.ox) * k, oy: py - (py - v.oy) * k });
+  }
+
+  private panBy(dx: number, dy: number) {
+    const v = this.view;
+    if (v) this.setView({ ...v, ox: v.ox + dx, oy: v.oy + dy });
+  }
+
+  private localPoint(e: MouseEvent): Point {
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  private onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    const p = this.localPoint(e);
+    this.zoomAt(Math.exp(-e.deltaY * 0.0015), p.x, p.y);
+  };
+
+  private onPointerDown = (e: PointerEvent) => {
+    this.canvas.setPointerCapture(e.pointerId);
+    const p = this.localPoint(e);
+    this.pointers.set(e.pointerId, p);
+    this.tap = this.pointers.size === 1 ? { ...p, t: performance.now(), moved: false } : null;
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    const prev = this.pointers.get(e.pointerId);
+    if (!prev) return;
+    const p = this.localPoint(e);
+    if (this.tap && Math.hypot(p.x - this.tap.x, p.y - this.tap.y) > 10) this.tap.moved = true;
+
+    if (this.pointers.size === 1) {
+      this.pointers.set(e.pointerId, p);
+      this.panBy(p.x - prev.x, p.y - prev.y);
+      return;
+    }
+
+    // Pinch: zoom around the previous midpoint, then pan by how far the midpoint moved.
+    const [idA, idB] = [...this.pointers.keys()];
+    const before = [this.pointers.get(idA)!, this.pointers.get(idB)!];
+    this.pointers.set(e.pointerId, p);
+    const after = [this.pointers.get(idA)!, this.pointers.get(idB)!];
+    const mid = (q: Point[]) => ({ x: (q[0].x + q[1].x) / 2, y: (q[0].y + q[1].y) / 2 });
+    const dist = (q: Point[]) => Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y);
+    const m0 = mid(before);
+    const m1 = mid(after);
+    const d0 = dist(before);
+    if (d0 > 0) this.zoomAt(dist(after) / d0, m0.x, m0.y);
+    this.panBy(m1.x - m0.x, m1.y - m0.y);
+  };
+
+  private onPointerUp = (e: PointerEvent) => {
+    this.pointers.delete(e.pointerId);
+    const tap = this.tap;
+    this.tap = null;
+    if (!tap || tap.moved || e.type === 'pointercancel') return;
+
+    const now = performance.now();
+    const last = this.lastTap;
+    if (last && now - last.t < DOUBLE_TAP_MS && Math.hypot(tap.x - last.x, tap.y - last.y) < 40) {
+      this.lastTap = null;
+      this.zoomAt(2, tap.x, tap.y);
+    } else {
+      this.lastTap = { x: tap.x, y: tap.y, t: now };
+    }
+  };
+}
+
+function drawPositionIcon(ctx: CanvasRenderingContext2D, x: number, y: number, dpr: number, simulated: boolean) {
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, x, y);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(-3, -5, -11, -12, -11, -19);
+  ctx.bezierCurveTo(-11, -25, -6, -30, 0, -30);
+  ctx.bezierCurveTo(6, -30, 11, -25, 11, -19);
+  ctx.bezierCurveTo(11, -12, 3, -5, 0, 0);
+  ctx.closePath();
+  ctx.fillStyle = simulated ? '#b34300' : '#0068d9';
+  ctx.fill();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = '#fff';
+  ctx.stroke();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = simulated ? '#702800' : '#004181';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, -19, 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff';
+  ctx.fill();
+  if (simulated) {
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#fff';
+    ctx.strokeText('DEMO', 15, -20);
+    ctx.fillStyle = '#b34300';
+    ctx.fillText('DEMO', 15, -20);
+  }
+  ctx.restore();
+}
+
+function drawPlaceholder(ctx: CanvasRenderingContext2D, w: number, h: number, dpr: number) {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = SEA_COLOR;
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = 'rgba(11, 61, 107, 0.15)';
+  ctx.lineWidth = 1;
+  const step = 80;
+  ctx.beginPath();
+  for (let x = 0; x <= w; x += step) {
+    ctx.moveTo(x + 0.5, 0);
+    ctx.lineTo(x + 0.5, h);
+  }
+  for (let y = 0; y <= h; y += step) {
+    ctx.moveTo(0, y + 0.5);
+    ctx.lineTo(w, y + 0.5);
+  }
+  ctx.stroke();
+}
