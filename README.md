@@ -66,10 +66,18 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     The chart list marks charts hidden by zoom; its checkboxes retain manual visibility choices.
   - Crosshair with the **lat/lon of the view centre**.
   - **⌖** starts or stops foreground device location tracking after permission is granted; **◎**
-    centers the chart on a current position within the visible charts' bounds. A location pin
-    marks the position (blue for device GPS, orange and labeled DEMO for simulation); its tip
+    centers the chart on a current position within the visible charts' bounds. A simple boat
+    marks the position (blue for device GPS, orange and labeled DEMO for simulation); its centre
     identifies the position. The coordinates and reported accuracy update without automatically
     following the device.
+    The bow points along the course over ground (clockwise from true north), not the device's
+    compass direction. When GPS speed or course is unavailable, or the device is stationary,
+    a position dot is shown instead. The demo supplies its sailing course continuously.
+    A thin course line predicts one hour at the current speed and constant course, with
+    distance labels in NM at 5, 15 and 30 minutes and one hour
+    (0.67, 2, 4 and 8 NM in the demo).
+    This is an estimate, not a planned route: it ignores future turns, wind and current changes.
+    The line requires a valid speed and course, follows map zoom, and may extend off screen.
     A position outside chart bounds is reported but not plotted. The location is not saved.
     All visible charts must have usable reference points and explicitly specify the WGS84 datum;
     other or unknown datums are not transformed and block the position overlay.

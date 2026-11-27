@@ -1,7 +1,7 @@
 import { ChartLayer, unionBounds, type Bounds, type LayerSpec, type ViewTransform } from './ChartLayer';
 import { SEA_COLOR } from './ChartRenderer';
 import { latLonToWorld, nauticalScaleBar, unwrapLon, verticalMapSpanNm, type NauticalScaleBar } from './georef';
-import { validPosition, type ChartPosition } from './position';
+import { predictPosition, validPosition, type ChartPosition } from './position';
 import { chartAllowedAtSpan, DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './zoomVisibility';
 
 /** Maximum zoom: device-independent pixels per chart pixel of the most detailed chart. */
@@ -235,7 +235,22 @@ export class ChartViewport {
       const point = this.positionWorld(this.position);
       const x = (point.x * view.scale + view.ox) * dpr;
       const y = (point.y * view.scale + view.oy) * dpr;
-      drawPositionIcon(ctx, x, y, dpr, this.simulatedPosition);
+      const fix = this.position;
+      const markers = [5, 15, 30, 60].flatMap((minutes) => {
+        const predicted = predictPosition(fix, minutes * 60);
+        return predicted ? [{ point: predicted, minutes }] : [];
+      });
+      if (markers.length === 4 && fix.speed !== undefined) {
+        const longitudeOffset = point.x - this.position.longitude;
+        const toScreen = (p: Point) => ({
+          x: (p.x + longitudeOffset) * view.scale + view.ox,
+          y: p.y * view.scale + view.oy,
+        });
+        drawCourseLine(ctx, { x: x / dpr, y: y / dpr },
+          markers.map((marker) => ({ ...marker, point: toScreen(marker.point) })),
+          fix.speed * 3600 / 1852, dpr, this.simulatedPosition);
+      }
+      drawPositionIcon(ctx, x, y, dpr, this.simulatedPosition, this.position.course);
     }
     if (!complete) this.requestDraw();
     const [min, max] = this.scaleLimits();
@@ -357,16 +372,64 @@ export class ChartViewport {
   };
 }
 
-function drawPositionIcon(ctx: CanvasRenderingContext2D, x: number, y: number, dpr: number, simulated: boolean) {
+function drawCourseLine(ctx: CanvasRenderingContext2D, start: Point, markers: { point: Point; minutes: number }[],
+  nauticalMiles: number, dpr: number, simulated: boolean) {
+  const end = markers.at(-1)?.point;
+  if (!end) return;
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const length = Math.hypot(dx, dy);
+  if (!Number.isFinite(length) || length <= 0) return;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.strokeStyle = simulated ? '#b34300' : '#0068d9';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(start.x, start.y);
+  ctx.lineTo(end.x, end.y);
+  ctx.stroke();
+  const nx = -dy / length;
+  const ny = dx / length;
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = nx < 0 ? 'right' : 'left';
+  ctx.textBaseline = 'middle';
+  for (const { point, minutes } of markers) {
+    const distance = nauticalMiles * minutes / 60;
+    const time = minutes === 60 ? '1 h' : `${minutes} min`;
+    ctx.beginPath();
+    ctx.moveTo(point.x - nx * 4, point.y - ny * 4);
+    ctx.lineTo(point.x + nx * 4, point.y + ny * 4);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = simulated ? '#b34300' : '#0068d9';
+    ctx.stroke();
+    const text = `${Number(distance.toFixed(2))} NM (${time})`;
+    const x = point.x + nx * 8;
+    const y = point.y + ny * 8;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#fff';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = simulated ? '#b34300' : '#0068d9';
+    ctx.fillText(text, x, y);
+  }
+  ctx.restore();
+}
+
+function drawPositionIcon(ctx: CanvasRenderingContext2D, x: number, y: number, dpr: number, simulated: boolean, course?: number) {
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, x, y);
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.bezierCurveTo(-3, -5, -11, -12, -11, -19);
-  ctx.bezierCurveTo(-11, -25, -6, -30, 0, -30);
-  ctx.bezierCurveTo(6, -30, 11, -25, 11, -19);
-  ctx.bezierCurveTo(11, -12, 3, -5, 0, 0);
-  ctx.closePath();
+  if (course !== undefined && Number.isFinite(course) && course >= 0 && course < 360) {
+    ctx.rotate(course * Math.PI / 180);
+    ctx.moveTo(0, -17);
+    ctx.lineTo(8, -4);
+    ctx.lineTo(7, 13);
+    ctx.lineTo(-7, 13);
+    ctx.lineTo(-8, -4);
+    ctx.closePath();
+  } else {
+    ctx.arc(0, 0, 7, 0, Math.PI * 2);
+  }
   ctx.fillStyle = simulated ? '#b34300' : '#0068d9';
   ctx.fill();
   ctx.lineWidth = 5;
@@ -375,19 +438,16 @@ function drawPositionIcon(ctx: CanvasRenderingContext2D, x: number, y: number, d
   ctx.lineWidth = 1.5;
   ctx.strokeStyle = simulated ? '#702800' : '#004181';
   ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(0, -19, 3.5, 0, Math.PI * 2);
-  ctx.fillStyle = '#fff';
-  ctx.fill();
+  ctx.restore();
   if (simulated) {
     ctx.font = 'bold 12px sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
     ctx.lineWidth = 3;
     ctx.strokeStyle = '#fff';
-    ctx.strokeText('DEMO', 15, -20);
+    ctx.strokeText('DEMO', 20, -12);
     ctx.fillStyle = '#b34300';
-    ctx.fillText('DEMO', 15, -20);
+    ctx.fillText('DEMO', 20, -12);
   }
   ctx.restore();
 }

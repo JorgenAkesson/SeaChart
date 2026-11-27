@@ -37,6 +37,12 @@ export function useDevicePosition(enabled: boolean) {
           longitude: fix.coords.longitude,
           accuracy: fix.coords.accuracy,
           timestamp: fix.timestamp,
+          speed: fix.coords.speed !== null && Number.isFinite(fix.coords.speed) && fix.coords.speed >= 0
+            ? fix.coords.speed : undefined,
+          course: fix.coords.speed !== null && Number.isFinite(fix.coords.speed) && fix.coords.speed > 0 &&
+            fix.coords.heading !== null && Number.isFinite(fix.coords.heading) &&
+            fix.coords.heading >= 0 && fix.coords.heading < 360
+            ? fix.coords.heading : undefined,
         };
         if (!validPosition(next)) {
           setPosition(undefined);

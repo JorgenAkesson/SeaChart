@@ -180,18 +180,19 @@ test('viewport updates NM scale on zoom, pan and resize and suppresses it for un
   }
 });
 
-test('draws real and demo position pins at the fix and hides invalid fixes', () => {
+test('draws course-oriented boats at the fix, uses a dot without course, and hides invalid fixes', () => {
   const operations = [];
   const ctx = {
     canvas: { width: 400, height: 400 },
     setTransform: (...args) => operations.push(['transform', ...args]),
     beginPath() {},
     moveTo: (...args) => operations.push(['move', ...args]),
-    bezierCurveTo() {},
+    lineTo: (...args) => operations.push(['line', ...args]),
+    rotate: (angle) => operations.push(['rotate', angle]),
     closePath() {},
     fill() { operations.push(['fill', this.fillStyle]); },
     stroke() {},
-    arc() {},
+    arc: (...args) => operations.push(['arc', ...args]),
     save() {},
     restore() {},
     fillRect() {},
@@ -207,12 +208,13 @@ test('draws real and demo position pins at the fix and hides invalid fixes', () 
   const oldWindow = globalThis.window;
   globalThis.window = { devicePixelRatio: 2 };
   try {
-    const fix = { latitude: 0, longitude: 1, accuracy: 10, timestamp: Date.now() };
+    const fix = { latitude: 0, longitude: 1, accuracy: 10, timestamp: Date.now(), course: 90 };
     viewport.setPosition(fix);
     viewport.draw();
     const anchor = operations.find((op) => op[0] === 'transform' && op[1] === 2);
     assert.ok(anchor && Math.abs(anchor[5] - 100) < 1e-8 && Math.abs(anchor[6] - 200) < 1e-8);
-    assert.ok(operations.some((op) => op[0] === 'move' && op[1] === 0 && op[2] === 0));
+    assert.ok(operations.some((op) => op[0] === 'move' && op[1] === 0 && op[2] === -17));
+    assert.ok(operations.some((op) => op[0] === 'rotate' && op[1] === Math.PI / 2));
     assert.ok(operations.some((op) => op[0] === 'fill' && op[1] === '#0068d9'));
     assert.equal(operations.some((op) => op[0] === 'label'), false);
 
@@ -222,6 +224,19 @@ test('draws real and demo position pins at the fix and hides invalid fixes', () 
     assert.ok(operations.some((op) => op[0] === 'fill' && op[1] === '#b34300'));
     assert.ok(operations.some((op) => op[0] === 'label' && op[1] === 'DEMO'));
 
+    for (const course of [0, 180, 270, 359]) {
+      operations.length = 0;
+      viewport.setPosition({ ...fix, course });
+      viewport.draw();
+      assert.ok(operations.some((op) => op[0] === 'rotate' && op[1] === course * Math.PI / 180));
+    }
+    for (const course of [undefined, NaN, -1, 360]) {
+      operations.length = 0;
+      viewport.setPosition({ ...fix, course });
+      viewport.draw();
+      assert.ok(operations.some((op) => op[0] === 'arc' && op[1] === 0 && op[2] === 0 && op[3] === 7));
+      assert.equal(operations.some((op) => op[0] === 'rotate'), false);
+    }
     operations.length = 0;
     viewport.setPosition({ ...fix, timestamp: Date.now() - 31_000 });
     viewport.draw();
@@ -241,6 +256,15 @@ test('demo follows a continuous eight-knot loop near Varberg', () => {
   const next = demoPosition(1000, 2000);
   const periodMs = 2 * Math.PI * 600 / (8 * 1852 / 3600) * 1000;
   const lap = demoPosition(periodMs, 3000);
+  for (const [fraction, expected] of [[0, 0], [0.25, 270], [0.5, 180], [0.75, 90]]) {
+    const fix = demoPosition(periodMs * fraction, 1000);
+    assert.ok(Math.abs(fix.course - expected) < 1e-8);
+  }
+  const bearing = Math.atan2(
+    (next.longitude - first.longitude) * Math.cos(first.latitude * Math.PI / 180),
+    next.latitude - first.latitude,
+  ) * 180 / Math.PI;
+  assert.ok(Math.abs(((first.course - bearing + 540) % 360) - 180) < 0.3);
   assert.ok(first.latitude > 57.09 && first.latitude < 57.12);
   assert.ok(first.longitude > 12.19 && first.longitude < 12.23);
   const north = (next.latitude - first.latitude) * 111_200;
@@ -249,6 +273,92 @@ test('demo follows a continuous eight-knot loop near Varberg', () => {
   assert.ok(Math.abs(first.latitude - lap.latitude) < 1e-10);
   assert.ok(Math.abs(first.longitude - lap.longitude) < 1e-10);
   assert.equal(next.timestamp, 2000);
+  assert.equal(first.speed, 8 * 1852 / 3600);
+});
+
+test('one-hour prediction follows constant course and nautical distance, including the date line', () => {
+  for (const latitude of [0, 57.105, -60]) {
+    for (const course of [0, 45, 90, 180, 270]) {
+      const fix = { latitude, longitude: 179.99, accuracy: 0, timestamp: Date.now(), speed: 8 * 1852 / 3600, course };
+      for (const [seconds, expectedNm] of [[300, 8 / 12], [900, 2], [1800, 4], [3600, 8]]) {
+        const predicted = position.predictPosition(fix, seconds);
+        assert.ok(predicted);
+        const lat2 = georef.worldToLatLon(predicted.x, predicted.y).lat * Math.PI / 180;
+        const lat1 = latitude * Math.PI / 180;
+        const dlat = lat2 - lat1;
+        const dmerc = Math.log(Math.tan(Math.PI / 4 + lat2 / 2) / Math.tan(Math.PI / 4 + lat1 / 2));
+        const q = Math.abs(dmerc) > 1e-12 ? dlat / dmerc : Math.cos(lat1);
+        const east = (predicted.x - fix.longitude) * Math.PI / 180 * q;
+        const actualNm = Math.hypot(dlat, east) * 6_371_008.8 / 1852;
+        assert.ok(Math.abs(actualNm - expectedNm) < 1e-8);
+        const bearing = (Math.atan2(east, dlat) * 180 / Math.PI + 360) % 360;
+        assert.ok(Math.abs(((bearing - course + 540) % 360) - 180) < 1e-8);
+      }
+    }
+  }
+  const fix = { latitude: 0, longitude: 180, accuracy: 0, timestamp: Date.now(), speed: 8 * 1852 / 3600, course: 90 };
+  assert.ok(position.predictPosition(fix, 3600).x > 180);
+  for (const update of [{ speed: undefined }, { speed: 0 }, { speed: -1 }, { speed: NaN }, { course: undefined }, { course: 360 }, { timestamp: Date.now() - 31_000 }]) {
+    assert.equal(position.predictPosition({ ...fix, ...update }, 3600), undefined);
+  }
+});
+
+test('course line renders 5, 15, 30 and 60 minute NM labels at correct distances and scales with zoom', () => {
+  const operations = [];
+  const ctx = {
+    setTransform() {}, save() {}, restore() {}, beginPath() {}, closePath() {}, rotate() {}, fillRect() {}, fill() {}, stroke() {},
+    moveTo: (x, y) => operations.push(['move', x, y]),
+    lineTo: (x, y) => operations.push(['line', x, y]),
+    fillText: (text, x, y) => operations.push(['text', text, x, y]),
+    strokeText() {},
+  };
+  const viewport = makeViewport();
+  viewport.canvas = { width: 400, height: 400, getContext: () => ctx };
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 500, ox: 100, oy: 100 };
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: catalogChart('A'),
+    bounds: { x0: -180, x1: 180, y0: -180, y1: 180 }, draw: () => true,
+  }];
+  viewport.requestDraw = () => {};
+  const fix = { latitude: 0, longitude: 0, accuracy: 0, timestamp: Date.now(), speed: 8 * 1852 / 3600, course: 90 };
+  const oldWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  try {
+    for (const simulated of [false, true]) {
+      operations.length = 0;
+      viewport.setPosition(fix, simulated);
+      viewport.draw();
+      assert.ok(operations.some((op) => op[0] === 'text' && op[1] === '4 NM (30 min)'));
+      assert.ok(operations.some((op) => op[0] === 'text' && op[1] === '8 NM (1 h)'));
+      const end = operations.find((op) => op[0] === 'line');
+      const start = operations.find((op) => op[0] === 'move');
+      assert.ok(Math.abs(end[1] - start[1] - (8 * 1852 / 6_371_008.8 * 180 / Math.PI * 500)) < 1e-8);
+      const before = end[1] - start[1];
+      for (const [text, fraction] of [['0.67 NM (5 min)', 1 / 12], ['2 NM (15 min)', 1 / 4], ['4 NM (30 min)', 1 / 2], ['8 NM (1 h)', 1]]) {
+        const label = operations.find((op) => op[0] === 'text' && op[1] === text);
+        assert.ok(label, `Missing ${text}`);
+        assert.ok(Math.abs(label[2] - start[1] - before * fraction) < 1e-8);
+      }
+      operations.length = 0;
+      viewport.zoomCenter(2);
+      viewport.draw();
+      const zoomEnd = operations.find((op) => op[0] === 'line');
+      const zoomStart = operations.find((op) => op[0] === 'move');
+      assert.ok(Math.abs(zoomEnd[1] - zoomStart[1] - before * 2) < 1e-8);
+      viewport.view = { scale: 500, ox: 100, oy: 100 };
+    }
+    for (const update of [{ speed: undefined }, { speed: 0 }, { course: undefined }]) {
+      operations.length = 0;
+      viewport.setPosition({ ...fix, ...update });
+      ctx.arc = () => {};
+      viewport.draw();
+      assert.equal(operations.some((op) => op[0] === 'text'), false);
+    }
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window;
+    else globalThis.window = oldWindow;
+  }
 });
 
 test('visibility counts the CHT/NA prefix and includes exact maximum vertical NM limits', () => {

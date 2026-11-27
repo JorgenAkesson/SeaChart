@@ -1,4 +1,5 @@
 import { isGeoreferenced, type LayerSpec } from './ChartLayer';
+import { latLonToWorld, type Point } from './georef';
 
 export type PositionMode = 'off' | 'device' | 'demo';
 
@@ -7,6 +8,10 @@ export interface ChartPosition {
   longitude: number;
   accuracy: number;
   timestamp: number;
+  /** Course over ground, clockwise from true north; absent when unknown or stationary. */
+  course?: number;
+  /** Speed over ground in metres per second. */
+  speed?: number;
 }
 
 export const MAX_POSITION_AGE = 30_000;
@@ -17,6 +22,23 @@ export function validPosition(position: ChartPosition, now = Date.now()): boolea
     Number.isFinite(position.accuracy) && position.accuracy >= 0 &&
     Number.isFinite(position.timestamp) && position.timestamp <= now + 5_000 &&
     now - position.timestamp <= MAX_POSITION_AGE;
+}
+
+/** Constant-course (rhumb line) prediction, retaining unwrapped longitude across the date line. */
+export function predictPosition(position: ChartPosition, seconds: number): Point | undefined {
+  const { course, speed } = position;
+  if (!validPosition(position) || course === undefined || !Number.isFinite(course) || course < 0 || course >= 360 ||
+    speed === undefined || !Number.isFinite(speed) || speed <= 0 ||
+    !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const heading = course * Math.PI / 180;
+  const distance = speed * seconds / 6_371_008.8;
+  const lat1 = position.latitude * Math.PI / 180;
+  const deltaLat = distance * Math.cos(heading);
+  const lat2 = lat1 + deltaLat;
+  if (Math.abs(lat2) >= Math.PI / 2) return undefined;
+  const deltaMerc = Math.log(Math.tan(Math.PI / 4 + lat2 / 2) / Math.tan(Math.PI / 4 + lat1 / 2));
+  const q = Math.abs(deltaMerc) > 1e-12 ? deltaLat / deltaMerc : Math.cos(lat1);
+  return latLonToWorld(lat2 * 180 / Math.PI, position.longitude + distance * Math.sin(heading) / q * 180 / Math.PI);
 }
 
 export function positionChartError(layers: LayerSpec[]): string | undefined {
