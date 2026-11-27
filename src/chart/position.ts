@@ -1,5 +1,6 @@
 import { isGeoreferenced, type LayerSpec } from './ChartLayer';
 import { latLonToWorld, type Point } from './georef';
+import { validWaypointPosition, type WaypointPosition } from './waypoints';
 
 export type PositionMode = 'off' | 'device' | 'demo';
 
@@ -15,6 +16,41 @@ export interface ChartPosition {
 }
 
 export const MAX_POSITION_AGE = 30_000;
+export const WAYPOINT_ARRIVAL_NM = 0.005;
+
+export interface NavigationReading {
+  distanceNm: number;
+  bearing: number | undefined;
+}
+
+function formatBearing(bearing: number | undefined): string {
+  return bearing === undefined ? '—' : `${Math.round(bearing) % 360}°`;
+}
+
+export function formatNavigation(reading: NavigationReading): string {
+  const bearing = `${formatBearing(reading.bearing)}${reading.bearing === undefined ? '' : ' true'}`;
+  return `Course ${bearing} · Distance ${reading.distanceNm.toFixed(3)} NM`;
+}
+
+export function formatNavigationLine(reading: NavigationReading): string {
+  return `${formatBearing(reading.bearing)}${reading.bearing === undefined ? '' : 'T'} · ${reading.distanceNm.toFixed(3)} NM`;
+}
+
+/** Distance and constant true bearing along the shortest rhumb line. */
+export function waypointNavigation(position: ChartPosition, waypoint: WaypointPosition, now = Date.now()):
+  NavigationReading | undefined {
+  if (!validPosition(position, now) || !validWaypointPosition(waypoint)) return undefined;
+  const radians = Math.PI / 180;
+  const lat1 = position.latitude * radians;
+  const lat2 = waypoint.latitude * radians;
+  const deltaLat = lat2 - lat1;
+  const deltaLon = ((((waypoint.longitude - position.longitude) + 540) % 360) - 180) * radians;
+  const deltaMerc = Math.log(Math.tan(Math.PI / 4 + lat2 / 2) / Math.tan(Math.PI / 4 + lat1 / 2));
+  const q = Math.abs(deltaMerc) > 1e-12 ? deltaLat / deltaMerc : Math.cos(lat1);
+  const distanceNm = Math.hypot(deltaLat, q * deltaLon) * 6_371_008.8 / 1852;
+  const bearing = distanceNm === 0 ? undefined : (Math.atan2(deltaLon, deltaMerc) / radians + 360) % 360;
+  return { distanceNm, bearing };
+}
 
 export function validPosition(position: ChartPosition, now = Date.now()): boolean {
   return Number.isFinite(position.latitude) && Math.abs(position.latitude) < 90 &&
@@ -25,9 +61,9 @@ export function validPosition(position: ChartPosition, now = Date.now()): boolea
 }
 
 /** Constant-course (rhumb line) prediction, retaining unwrapped longitude across the date line. */
-export function predictPosition(position: ChartPosition, seconds: number): Point | undefined {
+export function predictPosition(position: ChartPosition, seconds: number, now = Date.now()): Point | undefined {
   const { course, speed } = position;
-  if (!validPosition(position) || course === undefined || !Number.isFinite(course) || course < 0 || course >= 360 ||
+  if (!validPosition(position, now) || course === undefined || !Number.isFinite(course) || course < 0 || course >= 360 ||
     speed === undefined || !Number.isFinite(speed) || speed <= 0 ||
     !Number.isFinite(seconds) || seconds <= 0) return undefined;
   const heading = course * Math.PI / 180;

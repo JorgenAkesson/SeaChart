@@ -1,12 +1,16 @@
 import { ChartLayer, unionBounds, type Bounds, type LayerSpec, type ViewTransform } from './ChartLayer';
 import { SEA_COLOR } from './ChartRenderer';
-import { latLonToWorld, nauticalScaleBar, unwrapLon, verticalMapSpanNm, type NauticalScaleBar } from './georef';
-import { predictPosition, validPosition, type ChartPosition } from './position';
+import { latLonToWorld, nauticalScaleBar, unwrapLon, verticalMapSpanNm, worldToLatLon, type NauticalScaleBar } from './georef';
+import { formatNavigationLine, positionChartError, predictPosition, validPosition, waypointNavigation, type ChartPosition } from './position';
+import { validWaypointPosition, type Waypoint, type WaypointPosition } from './waypoints';
 import { chartAllowedAtSpan, DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './zoomVisibility';
+import { isSavedMapView, type SavedMapView } from './mapViewStorage';
 
 /** Maximum zoom: device-independent pixels per chart pixel of the most detailed chart. */
 const MAX_PIXEL_ZOOM = 16;
 const DOUBLE_TAP_MS = 350;
+const WAYPOINT_TAP_RADIUS = 22;
+const MAX_WAYPOINT_TAP_MS = 500;
 const FRAME_BUDGET_MS = 12;
 
 type Point = { x: number; y: number };
@@ -28,18 +32,25 @@ export class ChartViewport {
   onDraw?: (center: Point, geo: boolean, zoom: ZoomState, scaleBar?: NauticalScaleBar) => void;
   onLayerReady?: (id: string, decodeMs: number) => void;
   onLayerError?: (id: string, message: string) => void;
+  onWaypointTap?: (number: number) => void;
+  onChartTap?: (clientX: number, clientY: number) => void;
 
   /** Bottom to top. */
   private layers: ChartLayer[] = [];
   private view: ViewTransform | null = null;
+  private focusPoint: Point | undefined;
   private position: ChartPosition | undefined;
   private simulatedPosition = false;
+  private waypoints: Waypoint[] = [];
+  private navigationTarget: Waypoint | undefined;
+  private distanceTarget: WaypointPosition | undefined;
   private zoomVisibility: ZoomVisibilitySettings = DEFAULT_ZOOM_VISIBILITY;
   private size = { w: 0, h: 0 };
   private frame = 0;
   private readonly pointers = new Map<number, Point>();
   private tap: (Point & { t: number; moved: boolean }) | null = null;
   private lastTap: (Point & { t: number }) | null = null;
+  private tapTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly observer: ResizeObserver;
   private readonly canvas: HTMLCanvasElement;
   private readonly container: HTMLElement;
@@ -58,6 +69,7 @@ export class ChartViewport {
   }
 
   destroy() {
+    this.cancelTap();
     this.observer.disconnect();
     this.canvas.removeEventListener('wheel', this.onWheel);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -99,7 +111,10 @@ export class ChartViewport {
 
     const wasEmpty = !this.view;
     this.layers = next;
-    if (!next.length) this.view = null;
+    if (!next.length) {
+      this.view = null;
+      this.focusPoint = undefined;
+    }
     else if (wasEmpty) this.fit();
     else if (added.length) this.fitBounds(unionBounds(added.map((l) => l.bounds)));
     this.requestDraw();
@@ -115,6 +130,33 @@ export class ChartViewport {
     this.fitBounds(this.layers.find((l) => l.id === id)?.bounds);
   }
 
+  getMapView(): SavedMapView | undefined {
+    if (!this.view || !this.layers.length || !this.size.w || !this.size.h) return undefined;
+    return {
+      center: {
+        x: (this.size.w / 2 - this.view.ox) / this.view.scale,
+        y: (this.size.h / 2 - this.view.oy) / this.view.scale,
+      },
+      scale: this.view.scale,
+      geo: this.layers[0].geo,
+      ...(this.focusPoint ? { focus: this.focusPoint } : {}),
+    };
+  }
+
+  restoreMapView(saved: SavedMapView): boolean {
+    if (!isSavedMapView(saved) || !this.layers.length || !this.size.w || !this.size.h ||
+      this.layers.some((layer) => layer.geo !== saved.geo)) return false;
+    const [min, max] = this.scaleLimits();
+    const scale = Math.min(max, Math.max(min, saved.scale));
+    this.focusPoint = saved.focus;
+    this.setView({
+      scale,
+      ox: this.size.w / 2 - saved.center.x * scale,
+      oy: this.size.h / 2 - saved.center.y * scale,
+    });
+    return true;
+  }
+
   zoomCenter(factor: number) {
     this.zoomAt(factor, this.size.w / 2, this.size.h / 2);
   }
@@ -127,6 +169,59 @@ export class ChartViewport {
   setZoomVisibility(settings: ZoomVisibilitySettings) {
     this.zoomVisibility = settings;
     this.requestDraw();
+  }
+
+  setWaypoints(waypoints: Waypoint[]) {
+    this.waypoints = waypoints;
+    this.requestDraw();
+  }
+
+  setNavigationTarget(target: Waypoint | undefined) {
+    this.navigationTarget = target;
+    this.requestDraw();
+  }
+
+  setDistanceTarget(target: WaypointPosition | undefined) {
+    this.distanceTarget = target;
+    this.requestDraw();
+  }
+
+  cancelTap() {
+    if (this.tapTimer !== undefined) clearTimeout(this.tapTimer);
+    this.tapTimer = undefined;
+    this.tap = null;
+    this.lastTap = null;
+  }
+
+  private waypointAt(point: Point): Waypoint | undefined {
+    if (!this.view || positionChartError(this.visibleLayers)) return undefined;
+    let closest: Waypoint | undefined;
+    let bestDistance = WAYPOINT_TAP_RADIUS;
+    for (const waypoint of this.waypoints) {
+      const world = this.positionWorld(waypoint);
+      const x = world.x * this.view.scale + this.view.ox;
+      const y = world.y * this.view.scale + this.view.oy;
+      if (x < 0 || x > this.size.w || y < 0 || y > this.size.h) continue;
+      const distance = Math.hypot(point.x - x, point.y - y);
+      if (distance <= bestDistance) {
+        closest = waypoint;
+        bestDistance = distance;
+      }
+    }
+    return closest;
+  }
+
+  waypointPositionAt(clientX: number, clientY: number): WaypointPosition {
+    const error = positionChartError(this.visibleLayers);
+    if (!this.view || error) throw new Error(error ?? 'Open a georeferenced WGS84 chart to add a waypoint.');
+    const rect = this.canvas.getBoundingClientRect();
+    const coordinate = worldToLatLon(
+      (clientX - rect.left - this.view.ox) / this.view.scale,
+      (clientY - rect.top - this.view.oy) / this.view.scale,
+    );
+    const point = { latitude: coordinate.lat, longitude: coordinate.lon };
+    if (!validWaypointPosition(point)) throw new Error('This map position is outside the supported coordinate range.');
+    return point;
   }
 
   private get visibleLayers(): ChartLayer[] {
@@ -157,7 +252,23 @@ export class ChartViewport {
     });
   }
 
-  private positionWorld(position: ChartPosition): Point {
+  centerWaypoint(position: WaypointPosition): string | undefined {
+    const error = positionChartError(this.visibleLayers);
+    if (!this.view || error) return error ?? 'Open a georeferenced WGS84 chart to find a waypoint.';
+    if (!validWaypointPosition(position)) return 'The waypoint position is invalid.';
+    const point = this.positionWorld(position);
+    const bounds = this.allBounds;
+    this.focusPoint = bounds && (point.x < bounds.x0 || point.x > bounds.x1 ||
+      point.y < bounds.y0 || point.y > bounds.y1) ? point : undefined;
+    this.setView({
+      ...this.view,
+      ox: this.size.w / 2 - point.x * this.view.scale,
+      oy: this.size.h / 2 - point.y * this.view.scale,
+    });
+    return undefined;
+  }
+
+  private positionWorld(position: WaypointPosition): Point {
     const center = this.view ? (this.size.w / 2 - this.view.ox) / this.view.scale : position.longitude;
     return latLonToWorld(position.latitude, unwrapLon(position.longitude, center));
   }
@@ -184,6 +295,7 @@ export class ChartViewport {
 
   private fitBounds(b: Bounds | undefined) {
     if (!b) return;
+    this.focusPoint = undefined;
     const { w, h } = this.size;
     const bw = Math.max(b.x1 - b.x0, 1e-9);
     const bh = Math.max(b.y1 - b.y0, 1e-9);
@@ -230,6 +342,52 @@ export class ChartViewport {
     const visibleLayers = this.visibleLayers;
     for (const layer of visibleLayers) {
       if (!layer.draw(ctx, view, dpr, deadline)) complete = false;
+    }
+    const compatible = !positionChartError(visibleLayers);
+    if (this.position && validPosition(this.position) && this.navigationTarget && compatible) {
+      const start = this.positionWorld(this.position);
+      const end = latLonToWorld(this.navigationTarget.latitude, unwrapLon(this.navigationTarget.longitude, start.x));
+      const reading = waypointNavigation(this.position, this.navigationTarget);
+      if (reading) drawNavigationLine(ctx,
+        { x: start.x * view.scale + view.ox, y: start.y * view.scale + view.oy },
+        { x: end.x * view.scale + view.ox, y: end.y * view.scale + view.oy },
+        this.size, dpr, formatNavigationLine(reading));
+    }
+    if (this.distanceTarget && compatible) {
+      const target = this.positionWorld(this.distanceTarget);
+      if (this.position && validPosition(this.position)) {
+        const start = this.positionWorld(this.position);
+        const end = latLonToWorld(this.distanceTarget.latitude, unwrapLon(this.distanceTarget.longitude, start.x));
+        const reading = waypointNavigation(this.position, this.distanceTarget);
+        if (reading) drawNavigationLine(ctx,
+          { x: start.x * view.scale + view.ox, y: start.y * view.scale + view.oy },
+          { x: end.x * view.scale + view.ox, y: end.y * view.scale + view.oy },
+          this.size, dpr, `${reading.distanceNm.toFixed(3)} NM`, '#006f76');
+      }
+      const x = target.x * view.scale + view.ox;
+      const y = target.y * view.scale + view.oy;
+      if (x >= 0 && x <= this.size.w && y >= 0 && y <= this.size.h) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
+        ctx.beginPath();
+        ctx.arc(0, 0, 5, 0, 2 * Math.PI);
+        ctx.fillStyle = '#006f76';
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    if (this.waypoints.length > 0 && compatible) {
+      for (const waypoint of this.waypoints) {
+        const point = this.positionWorld(waypoint);
+        const x = point.x * view.scale + view.ox;
+        const y = point.y * view.scale + view.oy;
+        if (x >= 0 && x <= this.size.w && y >= 0 && y <= this.size.h) {
+          drawWaypoint(ctx, x, y, dpr, waypoint);
+        }
+      }
     }
     if (this.position && validPosition(this.position) && this.positionInBounds(this.position)) {
       const point = this.positionWorld(this.position);
@@ -286,7 +444,10 @@ export class ChartViewport {
 
   /** Keeps the screen centre on the charts so they can't be panned out of sight. */
   private setView(v: ViewTransform) {
-    const b = this.allBounds;
+    const bounds = this.allBounds;
+    const b = bounds && this.focusPoint ? unionBounds([bounds, {
+      x0: this.focusPoint.x, x1: this.focusPoint.x, y0: this.focusPoint.y, y1: this.focusPoint.y,
+    }]) : bounds;
     if (!b) return;
     const { w, h } = this.size;
     this.view = {
@@ -318,11 +479,17 @@ export class ChartViewport {
 
   private onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    this.cancelTap();
     const p = this.localPoint(e);
     this.zoomAt(Math.exp(-e.deltaY * 0.0015), p.x, p.y);
   };
 
   private onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    if (this.tapTimer !== undefined) {
+      clearTimeout(this.tapTimer);
+      this.tapTimer = undefined;
+    }
     this.canvas.setPointerCapture(e.pointerId);
     const p = this.localPoint(e);
     this.pointers.set(e.pointerId, p);
@@ -356,6 +523,7 @@ export class ChartViewport {
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    if (!this.pointers.has(e.pointerId)) return;
     this.pointers.delete(e.pointerId);
     const tap = this.tap;
     this.tap = null;
@@ -368,8 +536,102 @@ export class ChartViewport {
       this.zoomAt(2, tap.x, tap.y);
     } else {
       this.lastTap = { x: tap.x, y: tap.y, t: now };
+      if (now - tap.t > MAX_WAYPOINT_TAP_MS) return;
+      const waypoint = this.waypointAt(tap);
+      this.tapTimer = setTimeout(() => {
+        this.tapTimer = undefined;
+        if (waypoint) {
+          if (this.waypointAt(tap)?.number === waypoint.number) this.onWaypointTap?.(waypoint.number);
+        } else if (!this.waypointAt(tap)) {
+          const rect = this.canvas.getBoundingClientRect();
+          this.onChartTap?.(tap.x + rect.left, tap.y + rect.top);
+        }
+      }, DOUBLE_TAP_MS);
     }
   };
+}
+
+function drawWaypoint(ctx: CanvasRenderingContext2D, x: number, y: number, dpr: number, waypoint: Waypoint) {
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
+  ctx.beginPath();
+  ctx.arc(0, 0, 5, 0, 2 * Math.PI);
+  ctx.fillStyle = '#7b1fa2';
+  ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.lineWidth = 3;
+  ctx.strokeText(waypoint.name, 9, -5);
+  ctx.fillStyle = '#7b1fa2';
+  ctx.fillText(waypoint.name, 9, -5);
+  ctx.restore();
+}
+
+function visibleLineRange(start: Point, end: Point, size: { w: number; h: number }, marginX = 0, marginY = 0) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  let first = 0;
+  let last = 1;
+  if (marginX * 2 > size.w || marginY * 2 > size.h) return undefined;
+  for (const [direction, distance] of [
+    [-dx, start.x - marginX], [dx, size.w - marginX - start.x],
+    [-dy, start.y - marginY], [dy, size.h - marginY - start.y],
+  ]) {
+    if (direction === 0) {
+      if (distance < 0) return undefined;
+    } else {
+      const t = distance / direction;
+      if (direction < 0) first = Math.max(first, t);
+      else last = Math.min(last, t);
+      if (first > last) return undefined;
+    }
+  }
+  return { first, last };
+}
+
+function drawNavigationLine(ctx: CanvasRenderingContext2D, start: Point, end: Point,
+  size: { w: number; h: number }, dpr: number, label: string, color = '#9b006b') {
+  const visible = visibleLineRange(start, end, size);
+  if (!visible) return;
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3;
+  ctx.setLineDash([8, 5]);
+  ctx.beginPath();
+  ctx.moveTo(start.x, start.y);
+  ctx.lineTo(end.x, end.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.font = '12px sans-serif';
+  let angle = Math.atan2(dy, dx);
+  if (angle > Math.PI / 2) angle -= Math.PI;
+  else if (angle < -Math.PI / 2) angle += Math.PI;
+  const halfWidth = ctx.measureText(label).width / 2;
+  const cosine = Math.abs(Math.cos(angle));
+  const sine = Math.abs(Math.sin(angle));
+  const range = visibleLineRange(start, end, size, cosine * halfWidth + sine * 7 + 2, sine * halfWidth + cosine * 7 + 2) ?? visible;
+  const middle = (range.first + range.last) / 2;
+  ctx.translate(start.x + middle * dx, start.y + middle * dy);
+  ctx.rotate(angle);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = '#fff';
+  ctx.strokeText(label, 0, 0);
+  // A fine colored stroke thickens the text even when the font has no medium weight.
+  ctx.lineWidth = 0.15;
+  ctx.strokeStyle = color;
+  ctx.strokeText(label, 0, 0);
+  ctx.fillStyle = color;
+  ctx.fillText(label, 0, 0);
+  ctx.restore();
 }
 
 function drawCourseLine(ctx: CanvasRenderingContext2D, start: Point, markers: { point: Point; minutes: number }[],

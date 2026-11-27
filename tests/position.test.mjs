@@ -1,23 +1,29 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
+import { setTimeout as delay } from 'node:timers/promises';
 
 let server;
 let position;
 let ChartViewport;
 let demoPosition;
+let advanceDemoPosition;
 let zoomVisibility;
 let chartFiles;
 let georef;
+let waypoints;
+let mapViewStorage;
 
 before(async () => {
   server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
   position = await server.ssrLoadModule('/src/chart/position.ts');
   ({ ChartViewport } = await server.ssrLoadModule('/src/chart/ChartViewport.ts'));
-  ({ demoPosition } = await server.ssrLoadModule('/src/chart/demoPosition.ts'));
+  ({ demoPosition, advanceDemoPosition } = await server.ssrLoadModule('/src/chart/demoPosition.ts'));
   zoomVisibility = await server.ssrLoadModule('/src/chart/zoomVisibility.ts');
   chartFiles = await server.ssrLoadModule('/src/chart/chartFile.ts');
   georef = await server.ssrLoadModule('/src/chart/georef.ts');
+  waypoints = await server.ssrLoadModule('/src/chart/waypoints.ts');
+  mapViewStorage = await server.ssrLoadModule('/src/chart/mapViewStorage.ts');
 });
 
 after(async () => {
@@ -27,6 +33,7 @@ after(async () => {
 function makeViewport() {
   const viewport = Object.create(ChartViewport.prototype);
   viewport.zoomVisibility = zoomVisibility.DEFAULT_ZOOM_VISIBILITY;
+  viewport.waypoints = [];
   return viewport;
 }
 
@@ -75,6 +82,152 @@ test('rejects stale, future and invalid device fixes', () => {
   assert.equal(position.validPosition({ ...fix, accuracy: NaN }, now), false);
 });
 
+test('waypoint navigation calculates true rhumb bearing and NM, including the date line and arrival boundary', () => {
+  const now = 100_000;
+  const fix = { latitude: 0, longitude: 0, accuracy: 10, timestamp: now };
+  const distancePerDegree = Math.PI / 180 * 6_371_008.8 / 1852;
+  for (const [target, bearing] of [
+    [{ latitude: 1, longitude: 0 }, 0],
+    [{ latitude: 0, longitude: 1 }, 90],
+    [{ latitude: -1, longitude: 0 }, 180],
+    [{ latitude: 0, longitude: -1 }, 270],
+  ]) {
+    const result = position.waypointNavigation(fix, target, now);
+    assert.ok(Math.abs(result.distanceNm - distancePerDegree) < 1e-8);
+    assert.ok(Math.abs(result.bearing - bearing) < 1e-8);
+  }
+  const across = position.waypointNavigation({ ...fix, longitude: 179.9 }, { latitude: 0, longitude: -179.9 }, now);
+  assert.ok(Math.abs(across.distanceNm - 0.2 * distancePerDegree) < 1e-8);
+  assert.ok(Math.abs(across.bearing - 90) < 1e-8);
+  const thresholdDegrees = position.WAYPOINT_ARRIVAL_NM / distancePerDegree;
+  assert.ok(position.waypointNavigation(fix, { latitude: thresholdDegrees * 0.999, longitude: 0 }, now).distanceNm < position.WAYPOINT_ARRIVAL_NM);
+  assert.ok(position.waypointNavigation(fix, { latitude: thresholdDegrees * 1.001, longitude: 0 }, now).distanceNm > position.WAYPOINT_ARRIVAL_NM);
+  assert.equal(position.waypointNavigation(fix, fix, now).bearing, undefined);
+  assert.equal(position.waypointNavigation({ ...fix, timestamp: now - 30_001 }, fix, now), undefined);
+  assert.equal(position.waypointNavigation(fix, { latitude: 90, longitude: 0 }, now), undefined);
+});
+
+test('waypoint line uses the short date-line crossing and hides with stale fixes or incompatible charts', () => {
+  const operations = [];
+  const ctx = {
+    setTransform() {}, fillRect() {}, save() {}, restore() {}, setLineDash() {}, beginPath() {}, stroke() {},
+    moveTo: (...args) => operations.push(['move', ...args]),
+    lineTo: (...args) => operations.push(['line', ...args]),
+    arc: (...args) => operations.push(['arc', ...args]),
+    translate: (...args) => operations.push(['translate', ...args]),
+    rotate: (...args) => operations.push(['rotate', ...args]),
+    fill() {},
+    measureText: () => ({ width: 100 }),
+    strokeText() { operations.push(['outline', this.strokeStyle, this.lineWidth]); },
+    fillText(...args) { operations.push(['label', ...args, this.font, this.textBaseline]); },
+  };
+  const viewport = makeViewport();
+  viewport.canvas = { width: 400, height: 400, getContext: () => ctx };
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 100, ox: -17_900, oy: 100 };
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: 180, x1: 181, y0: -1, y1: 1 }, draw: () => true,
+  }];
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.requestDraw = () => {};
+  const fix = { latitude: 0, longitude: 179.5, accuracy: 10, timestamp: Date.now() };
+  viewport.setPosition(fix);
+  viewport.setNavigationTarget({ latitude: 0, longitude: -179.5, number: 1, name: 'Target' });
+  const oldWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  try {
+    viewport.draw();
+    assert.ok(Math.abs(operations.find((op) => op[0] === 'move')[1] - 50) < 1e-8);
+    assert.ok(Math.abs(operations.find((op) => op[0] === 'line')[1] - 150) < 1e-8);
+    const firstLabel = operations.find((op) => op[0] === 'label');
+    assert.equal(firstLabel[1], '90°T · 60.041 NM');
+    assert.deepEqual(firstLabel.slice(2), [0, 0, '12px sans-serif', 'middle']);
+    assert.deepEqual(operations.filter((op) => op[0] === 'outline'), [
+      ['outline', '#fff', 2.5], ['outline', '#9b006b', 0.15],
+    ]);
+    assert.equal(operations.find((op) => op[0] === 'rotate')[1], 0);
+    operations.length = 0;
+    viewport.setPosition({ ...fix, longitude: 179.4 });
+    viewport.draw();
+    assert.equal(operations.find((op) => op[0] === 'label')[1], '90°T · 66.045 NM');
+    operations.length = 0;
+    viewport.view = { ...viewport.view, scale: 400, ox: -71_900 };
+    viewport.draw();
+    const anchor = operations.find((op) => op[0] === 'translate');
+    assert.ok(anchor && anchor[1] >= 0 && anchor[1] <= 200, 'label stays on the visible section when both endpoints are off screen');
+    operations.length = 0;
+    viewport.view = { scale: 100, ox: -17_900, oy: 100 };
+    viewport.setNavigationTarget({ latitude: 0.5, longitude: 179, number: 1, name: 'Target' });
+    viewport.draw();
+    const rotation = operations.find((op) => op[0] === 'rotate')[1];
+    assert.ok(rotation > 0 && rotation < Math.PI / 2, 'label follows the line while remaining upright');
+    operations.length = 0;
+    viewport.setPosition({ ...fix, timestamp: Date.now() - 31_000 });
+    viewport.draw();
+    assert.equal(operations.length, 0);
+    viewport.setPosition(fix);
+    viewport.layers[0].chart = layer('NAD27').chart;
+    viewport.draw();
+    assert.equal(operations.length, 0);
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window;
+    else globalThis.window = oldWindow;
+  }
+});
+
+test('distance measurement follows the GPS fix, coexists with navigation and hides its line without a fix', () => {
+  const operations = [];
+  const ctx = {
+    setTransform() {}, fillRect() {}, save() {}, restore() {}, setLineDash() {}, beginPath() {}, stroke() {},
+    moveTo(...args) { operations.push(['move', ...args]); },
+    lineTo(...args) { operations.push(['line', ...args]); },
+    arc() { operations.push(['marker']); }, translate() {}, rotate() {}, fill() {},
+    measureText: () => ({ width: 60 }), strokeText() {},
+    fillText(text) { operations.push(['label', text, this.fillStyle]); },
+  };
+  const viewport = makeViewport();
+  viewport.canvas = { width: 400, height: 400, getContext: () => ctx };
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 100, ox: -17_900, oy: 100 };
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: 180, x1: 181, y0: -1, y1: 1 }, draw: () => true,
+  }];
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.requestDraw = () => {};
+  const target = { latitude: 0, longitude: -179.5 };
+  const fix = { latitude: 0, longitude: 179.5, accuracy: 10, timestamp: Date.now() };
+  viewport.setDistanceTarget(target);
+  viewport.setNavigationTarget({ ...target, number: 1, name: 'Target' });
+  const oldWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  try {
+    viewport.draw();
+    assert.ok(operations.some((op) => op[0] === 'marker'));
+    assert.equal(operations.some((op) => op[0] === 'label'), false);
+    operations.length = 0;
+    viewport.setPosition(fix);
+    viewport.draw();
+    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '60.041 NM' && op[2] === '#006f76'));
+    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '90°T · 60.041 NM'));
+    const lines = operations.filter((op) => op[0] === 'line');
+    assert.ok(lines.every((op) => Math.abs(op[1] - 150) < 1e-8));
+    operations.length = 0;
+    viewport.setPosition({ ...fix, longitude: 179.4 });
+    viewport.draw();
+    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '66.045 NM'));
+    operations.length = 0;
+    viewport.setDistanceTarget(undefined);
+    viewport.draw();
+    assert.equal(operations.some((op) => op[0] === 'label' && op[2] === '#006f76'), false);
+    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '90°T · 66.045 NM'));
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window;
+    else globalThis.window = oldWindow;
+  }
+});
+
 test('projects and centers a position across the date line without centering outside bounds', () => {
   const viewport = makeViewport();
   viewport.size = { w: 200, h: 200 };
@@ -92,6 +245,48 @@ test('projects and centers a position across the date line without centering out
   const before = { ...viewport.view };
   viewport.centerPosition();
   assert.deepEqual(viewport.view, before);
+});
+
+test('find waypoint centers at the current zoom, including outside charts and after restoring the view', () => {
+  const viewport = makeViewport();
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 100, ox: -17_900, oy: 100 };
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: 179, x1: 181, y0: -1, y1: 1 },
+  }];
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.requestDraw = () => {};
+  const inside = { latitude: 0, longitude: -179.5 };
+  assert.equal(viewport.centerWaypoint(inside), undefined);
+  assert.equal(viewport.getMapView().center.x, 180.5);
+  assert.equal(viewport.getMapView().scale, 100);
+  assert.equal(viewport.getMapView().focus, undefined);
+  const outside = { latitude: 2, longitude: -175 };
+  assert.equal(viewport.centerWaypoint(outside), undefined);
+  const saved = viewport.getMapView();
+  const world = georef.latLonToWorld(outside.latitude, 185);
+  assert.ok(Math.abs(saved.center.x - world.x) < 1e-10);
+  assert.ok(Math.abs(saved.center.y - world.y) < 1e-10);
+  assert.equal(saved.scale, 100);
+  assert.deepEqual(saved.focus, world);
+  viewport.zoomCenter(2);
+  assert.ok(Math.abs(viewport.getMapView().center.x - world.x) < 1e-10);
+  const restored = makeViewport();
+  restored.size = { w: 400, h: 300 };
+  restored.layers = viewport.layers;
+  restored.requestDraw = () => {};
+  assert.equal(restored.restoreMapView(saved), true);
+  assert.deepEqual(restored.getMapView(), saved);
+  restored.fit();
+  assert.equal(restored.getMapView().focus, undefined);
+  viewport.layers[0].visible = false;
+  assert.match(viewport.centerWaypoint(inside), /Show/);
+  viewport.layers[0].visible = true;
+  viewport.layers[0].chart = layer('NAD27').chart;
+  assert.match(viewport.centerWaypoint(inside), /WGS84/);
+  viewport.layers = [];
+  assert.match(viewport.centerWaypoint(inside), /Show/);
 });
 
 test('zoom slider sets an absolute multiplier, preserves center and respects scale limits', () => {
@@ -274,6 +469,50 @@ test('demo follows a continuous eight-knot loop near Varberg', () => {
   assert.ok(Math.abs(first.longitude - lap.longitude) < 1e-10);
   assert.equal(next.timestamp, 2000);
   assert.equal(first.speed, 8 * 1852 / 3600);
+});
+
+test('demo steers with a gentle wiggle, reaches the waypoint and continues without jumping', () => {
+  let fix = demoPosition(0, 1000);
+  const target = { latitude: fix.latitude + 0.003, longitude: fix.longitude + 0.003 };
+  const offsets = [];
+  let arrived = false;
+  for (let second = 1; second <= 200; second++) {
+    const before = position.waypointNavigation(fix, target, fix.timestamp);
+    const next = advanceDemoPosition(fix, target, 1, second, 1000 + second * 1000);
+    const after = position.waypointNavigation(next, target, next.timestamp);
+    assert.ok(after.distanceNm <= before.distanceNm);
+    if (before.distanceNm > 0.03) {
+      offsets.push(((next.course - before.bearing + 540) % 360) - 180);
+    }
+    fix = next;
+    if (after.distanceNm <= position.WAYPOINT_ARRIVAL_NM) {
+      arrived = true;
+      break;
+    }
+  }
+  assert.ok(arrived);
+  assert.ok(Math.max(...offsets) > 5 && Math.min(...offsets) < -5);
+  assert.ok(offsets.every((offset) => Math.abs(offset) <= 7.001));
+  const held = advanceDemoPosition(fix, target, 1, 201, fix.timestamp + 1000);
+  assert.equal(held.latitude, fix.latitude);
+  assert.equal(held.longitude, fix.longitude);
+  assert.equal(held.speed, 0);
+  const continued = advanceDemoPosition(held, undefined, 1, 202, held.timestamp + 1000);
+  const travel = position.waypointNavigation(continued, held, continued.timestamp).distanceNm * 1852;
+  assert.ok(Math.abs(travel - 8 * 1852 / 3600) < 0.01);
+  assert.equal(continued.speed, 8 * 1852 / 3600);
+});
+
+test('demo redirects from its current position and crosses the date line', () => {
+  const fix = { latitude: 0, longitude: 179.99999, accuracy: 0, timestamp: 1000, course: 0, speed: 8 * 1852 / 3600 };
+  const east = advanceDemoPosition(fix, { latitude: 0, longitude: -179.99 }, 1, 0, 2000);
+  assert.ok(east.longitude < -179.999);
+  assert.ok(Math.abs(east.course - 90) < 0.01);
+  const north = advanceDemoPosition(east, { latitude: 1, longitude: east.longitude }, 1, 0, 3000);
+  assert.ok(north.latitude > east.latitude);
+  assert.ok(Math.abs(north.course) < 0.01);
+  const moved = position.waypointNavigation(north, east, north.timestamp).distanceNm * 1852;
+  assert.ok(Math.abs(moved - 8 * 1852 / 3600) < 0.01);
 });
 
 test('one-hour prediction follows constant course and nautical distance, including the date line', () => {
@@ -525,4 +764,250 @@ test('legacy multiplier settings migrate to NM defaults while preserving the vis
   assert.equal(migrate({ ...legacy, twoDigitsFrom: 0 }), undefined);
   assert.equal(migrate({ ...legacy, enabled: 'false' }), undefined);
   assert.equal(migrate(defaults), undefined);
+});
+
+test('waypoint numbers stay fixed through editing, deletion, and deleting every point', () => {
+  const { putWaypoint, isWaypointStore } = waypoints;
+  const input = { name: ' Harbour ', latitude: 57.105, longitude: 12.205 };
+  const first = putWaypoint({ nextNumber: 1, points: [] }, input);
+  const second = putWaypoint(first, { ...input, name: 'Anchorage' });
+  assert.deepEqual(second.points.map((p) => p.number), [1, 2]);
+  assert.equal(first.points[0].name, 'Harbour');
+  const edited = putWaypoint(second, { name: 'New position', latitude: -30, longitude: 179.99 }, 2);
+  assert.equal(edited.nextNumber, 3);
+  assert.equal(edited.points[1].number, 2);
+  assert.equal(edited.points[1].latitude, -30);
+  assert.equal(second.points[1].latitude, input.latitude);
+  const third = putWaypoint({ ...edited, points: edited.points.filter((p) => p.number !== 1) }, input);
+  assert.deepEqual(third.points.map((p) => p.number), [2, 3]);
+  const fourth = putWaypoint({ ...third, points: [] }, input);
+  assert.equal(fourth.points[0].number, 4);
+  assert.ok(isWaypointStore(structuredClone(fourth)));
+  assert.throws(() => putWaypoint(fourth, input, 99), /no longer exists/);
+});
+
+test('waypoint validation rejects invalid coordinates, duplicate IDs and invalid counters', () => {
+  const point = { number: 1, name: 'Harbour', latitude: 57, longitude: 12 };
+  const store = { nextNumber: 2, points: [point] };
+  assert.ok(waypoints.isWaypointStore(store));
+  for (const update of [{ latitude: 90 }, { latitude: -90 }, { longitude: 181 }, { latitude: NaN }, { name: ' ' }]) {
+    assert.equal(waypoints.isWaypointStore({ ...store, points: [{ ...point, ...update }] }), false);
+    assert.throws(() => waypoints.putWaypoint({ nextNumber: 1, points: [] }, { ...point, ...update }), /valid/);
+  }
+  for (const invalid of [
+    { ...store, points: [point, point] }, { ...store, nextNumber: 1 },
+    { ...store, nextNumber: 1.5 }, { ...store, points: [{ ...point, number: -1 }] },
+    { ...store, points: [null] },
+  ]) assert.equal(waypoints.isWaypointStore(invalid), false);
+});
+
+test('chart coordinates and named markers follow map transforms across the date line', () => {
+  const viewport = makeViewport();
+  const operations = [];
+  const ctx = {
+    setTransform: (...args) => operations.push(['transform', ...args]),
+    fillRect() {}, save() {}, restore() {}, beginPath() {}, arc() {}, fill() {}, stroke() {},
+    strokeText() {}, fillText: (...args) => operations.push(['text', ...args]),
+  };
+  viewport.canvas = {
+    width: 400, height: 400, getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 30, top: 50 }),
+  };
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 100, ox: -17_900, oy: 100 };
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: 179, x1: 181, y0: -1, y1: 1 }, draw: () => true,
+  }];
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.requestDraw = () => {};
+  const point = viewport.waypointPositionAt(180, 150);
+  assert.ok(Math.abs(point.latitude) < 1e-10);
+  assert.equal(point.longitude, -179.5);
+  viewport.setWaypoints([{ ...point, name: 'Date line', number: 7 }]);
+  const oldWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  try {
+    viewport.draw();
+    assert.ok(operations.some((op) => op[0] === 'text' && op[1] === 'Date line'));
+    assert.ok(operations.some((op) => op[0] === 'transform' && Math.abs(op[5] - 300) < 1e-8 && Math.abs(op[6] - 200) < 1e-8));
+    operations.length = 0;
+    viewport.setWaypoints([{ ...point, name: 'Updated name', number: 7 }]);
+    viewport.view.ox += 10;
+    viewport.draw();
+    assert.ok(operations.some((op) => op[0] === 'text' && op[1] === 'Updated name'));
+    assert.ok(operations.some((op) => op[0] === 'transform' && Math.abs(op[5] - 320) < 1e-8));
+    viewport.layers[0].chart = layer('NAD27').chart;
+    assert.throws(() => viewport.waypointPositionAt(180, 150), /WGS84/);
+    operations.length = 0;
+    viewport.draw();
+    assert.equal(operations.some((op) => op[0] === 'text'), false);
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window;
+    else globalThis.window = oldWindow;
+  }
+});
+
+test('chart and waypoint taps preserve drag, pinch, double-tap and cancelled gestures', async () => {
+  const ctx = { setTransform() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} };
+  const canvas = {
+    getContext: () => ctx, addEventListener() {}, removeEventListener() {}, setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 30, top: 50 }),
+  };
+  const oldWindow = globalThis.window;
+  const oldObserver = globalThis.ResizeObserver;
+  const oldCancel = globalThis.cancelAnimationFrame;
+  globalThis.window = { devicePixelRatio: 2 };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.cancelAnimationFrame = () => {};
+  const viewport = new ChartViewport(canvas, { clientWidth: 200, clientHeight: 200 });
+  try {
+    viewport.requestDraw = () => {};
+    viewport.panBy = () => {};
+    let zooms = 0;
+    viewport.zoomAt = () => { zooms++; };
+    viewport.view = { scale: 100, ox: -17_900, oy: 100 };
+    viewport.layers = [{
+      visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+      bounds: { x0: 179, x1: 181, y0: -1, y1: 1 }, draw: () => true, destroy() {},
+    }];
+    viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+    const first = { number: 1, name: 'First', latitude: 0, longitude: -179.5 };
+    const second = { ...first, number: 2, name: 'Second', longitude: -179.4 };
+    viewport.setWaypoints([first, second]);
+    assert.equal(viewport.waypointAt({ x: 150, y: 100 }).number, 1);
+    assert.equal(viewport.waypointAt({ x: 157, y: 100 }).number, 2);
+    viewport.setWaypoints([first, { ...second, longitude: first.longitude }]);
+    assert.equal(viewport.waypointAt({ x: 150, y: 100 }).number, 2);
+    viewport.setWaypoints([first, second]);
+    assert.equal(viewport.waypointAt({ x: 100, y: 100 }), undefined);
+    viewport.layers[0].visible = false;
+    assert.equal(viewport.waypointAt({ x: 150, y: 100 }), undefined);
+    viewport.layers[0].visible = true;
+    viewport.layers[0].chart = layer('NAD27').chart;
+    assert.equal(viewport.waypointAt({ x: 150, y: 100 }), undefined);
+    viewport.layers[0].chart = layer('WGS84').chart;
+    const selected = [];
+    const chartTaps = [];
+    viewport.onWaypointTap = (number) => selected.push(number);
+    viewport.onChartTap = (x, y) => chartTaps.push([x, y]);
+    const event = (type, x = 150, y = 100, id = 1) =>
+      ({ type, pointerId: id, button: 0, clientX: x + 30, clientY: y + 50 });
+    const tap = () => { viewport.onPointerDown(event('pointerdown')); viewport.onPointerUp(event('pointerup')); };
+    tap();
+    await delay(400);
+    assert.deepEqual(selected, [1]);
+    assert.deepEqual(chartTaps, []);
+
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown', 70, 100));
+    viewport.onPointerUp(event('pointerup', 70, 100));
+    await delay(400);
+    assert.deepEqual(chartTaps, [[100, 150]]);
+
+    viewport.cancelTap();
+    tap(); tap();
+    await delay(400);
+    assert.equal(zooms, 1);
+    assert.deepEqual(selected, [1]);
+    assert.equal(chartTaps.length, 1);
+
+    viewport.cancelTap();
+    for (let i = 0; i < 2; i++) {
+      viewport.onPointerDown(event('pointerdown', 70, 100));
+      viewport.onPointerUp(event('pointerup', 70, 100));
+    }
+    await delay(400);
+    assert.equal(zooms, 2);
+    assert.equal(chartTaps.length, 1);
+
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown'));
+    viewport.onPointerMove(event('pointermove', 175));
+    viewport.onPointerUp(event('pointerup', 175));
+    viewport.onPointerDown(event('pointerdown'));
+    viewport.onPointerDown(event('pointerdown', 180, 100, 2));
+    viewport.onPointerUp(event('pointerup', 150, 100, 1));
+    viewport.onPointerUp(event('pointerup', 180, 100, 2));
+    viewport.onPointerDown(event('pointerdown'));
+    viewport.onPointerUp(event('pointercancel'));
+    await delay(400);
+    assert.deepEqual(selected, [1]);
+    assert.equal(chartTaps.length, 1);
+
+    viewport.cancelTap();
+    tap();
+    viewport.setWaypoints([]);
+    await delay(400);
+    assert.deepEqual(selected, [1]);
+    assert.equal(chartTaps.length, 1);
+  } finally {
+    viewport.destroy();
+    if (oldWindow === undefined) delete globalThis.window;
+    else globalThis.window = oldWindow;
+    if (oldObserver === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = oldObserver;
+    if (oldCancel === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = oldCancel;
+  }
+});
+
+test('saved map view restores centre and magnification across screen sizes and date line', () => {
+  const viewport = makeViewport();
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 500, ox: -90_150, oy: 150 };
+  viewport.layers = [{ geo: true, density: 1000, bounds: { x0: 179, x1: 182, y0: -1, y1: 1 } }];
+  const saved = viewport.getMapView();
+  assert.deepEqual(saved, { center: { x: 180.5, y: -0.1 }, scale: 500, geo: true });
+  for (const size of [{ w: 200, h: 200 }, { w: 400, h: 300 }]) {
+    const restored = makeViewport();
+    restored.size = size;
+    restored.layers = viewport.layers;
+    restored.requestDraw = () => {};
+    assert.equal(restored.restoreMapView(saved), true);
+    assert.deepEqual(restored.getMapView(), saved);
+    restored.zoomCenter(2);
+    assert.equal(restored.getMapView().scale, 1000);
+    assert.deepEqual(restored.getMapView().center, saved.center);
+  }
+});
+
+test('map view restoration rejects incompatible coordinates and keeps zoom within supported bounds', () => {
+  const viewport = makeViewport();
+  viewport.size = { w: 200, h: 200 };
+  viewport.layers = [{ geo: true, density: 100, bounds: { x0: 0, x1: 2, y0: 0, y1: 2 } }];
+  viewport.requestDraw = () => {};
+  const saved = { center: { x: 1, y: 1 }, scale: 400, geo: true };
+  assert.equal(viewport.restoreMapView({ ...saved, geo: false }), false);
+  assert.equal(viewport.getMapView(), undefined);
+  assert.equal(viewport.restoreMapView({ ...saved, scale: 0 }), false);
+  assert.equal(viewport.restoreMapView({ ...saved, scale: 100_000 }), true);
+  assert.equal(viewport.getMapView().scale, 1600);
+  viewport.layers = [];
+  assert.equal(viewport.restoreMapView(saved), false);
+  assert.equal(viewport.getMapView(), undefined);
+});
+
+test('map view storage preserves exact values and surfaces malformed data and storage failures', () => {
+  const saved = { center: { x: 12.205, y: -69.9 }, scale: 1234.56789, geo: true };
+  const oldStorage = globalThis.localStorage;
+  const data = new Map();
+  globalThis.localStorage = { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+  try {
+    assert.equal(mapViewStorage.loadMapView(), undefined);
+    mapViewStorage.saveMapView(saved);
+    assert.deepEqual(mapViewStorage.loadMapView(), saved);
+    for (const invalid of [{ ...saved, scale: -1 }, { ...saved, center: { x: null, y: 0 } }, { ...saved, geo: 'true' },
+      { ...saved, focus: { x: null, y: 0 } }, { ...saved, geo: false, focus: { x: 1, y: 1 } }]) {
+      data.set('seachart.mapView', JSON.stringify(invalid));
+      assert.throws(() => mapViewStorage.loadMapView(), /invalid/);
+    }
+    data.set('seachart.mapView', '{broken');
+    assert.throws(() => mapViewStorage.loadMapView(), SyntaxError);
+    globalThis.localStorage.setItem = () => { throw new Error('Storage denied'); };
+    assert.throws(() => mapViewStorage.saveMapView(saved), /Storage denied/);
+  } finally {
+    if (oldStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = oldStorage;
+  }
 });

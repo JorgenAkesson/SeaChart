@@ -1,5 +1,6 @@
 import type { LayerSpec } from './ChartLayer';
 import { DEFAULT_ZOOM_VISIBILITY, isZoomVisibilitySettings, migrateLegacyZoomVisibility, type ZoomVisibilitySettings } from './zoomVisibility';
+import { isWaypointStore, type WaypointStore } from './waypoints';
 
 const databaseName = 'seachart';
 const storeName = 'session';
@@ -85,6 +86,31 @@ export async function loadZoomVisibility(): Promise<{ settings: ZoomVisibilitySe
 export async function saveZoomVisibility(settings: ZoomVisibilitySettings): Promise<void> {
   if (!isZoomVisibilitySettings(settings)) throw new Error('NM limits must be positive and strictly decrease with prefix length; 1-character charts may be always allowed.');
   await saveSessionValue(zoomSettingsKey, settings);
+}
+
+export async function loadWaypoints(): Promise<WaypointStore> {
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(storeName, 'readonly');
+      const request = transaction.objectStore(storeName).get('waypoints');
+      transaction.oncomplete = () => {
+        const value: unknown = request.result;
+        if (value === undefined) resolve({ nextNumber: 1, points: [] });
+        else if (isWaypointStore(value)) resolve(value);
+        else reject(new Error('Saved waypoint data is invalid.'));
+      };
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot read saved waypoints.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot read saved waypoints.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveWaypoints(store: WaypointStore): Promise<void> {
+  if (!isWaypointStore(store)) throw new Error('Waypoint data is invalid.');
+  await saveSessionValue('waypoints', store);
 }
 
 async function saveSessionValue(key: string, value: unknown): Promise<void> {

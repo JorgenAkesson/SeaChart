@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChartView } from './components/ChartView';
+import { ChartView, type ChartViewHandle } from './components/ChartView';
 import { DownloadDialog } from './components/DownloadDialog';
 import { SideMenu } from './components/SideMenu';
-import { chartDetailCode, chartTitle, downloadChartFiles, loadChartFile, matchCatalogs, type ChartFile } from './chart/chartFile';
+import { chartTitle, downloadChartFiles, loadChartFile, matchCatalogs, type ChartFile } from './chart/chartFile';
 import { isGeoreferenced, type LayerSpec } from './chart/ChartLayer';
-import { loadSavedLayers, saveLayers, loadZoomVisibility, saveZoomVisibility } from './chart/chartStorage';
-import type { PositionMode } from './chart/position';
+import { loadSavedLayers, saveLayers, loadZoomVisibility, saveZoomVisibility, loadWaypoints, saveWaypoints } from './chart/chartStorage';
+import { WAYPOINT_ARRIVAL_NM, type PositionMode } from './chart/position';
 import { DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './chart/zoomVisibility';
 import { ZoomVisibilityDialog } from './components/ZoomVisibilityDialog';
+import { WaypointsDialog } from './components/WaypointsDialog';
+import type { Waypoint, WaypointPosition, WaypointStore } from './chart/waypoints';
 
 let nextLayerId = 1;
+type NavigationSelection = { number: number };
 
 /**
  * Adds charts to the layer stack (bottom to top). .BSB catalogs are linked to their KAP panels.
@@ -65,10 +68,38 @@ export default function App() {
   const [zoomSettingsReady, setZoomSettingsReady] = useState(false);
   const [zoomSettingsError, setZoomSettingsError] = useState<string>();
   const [zoomSettingsOpen, setZoomSettingsOpen] = useState(false);
+  const [waypoints, setWaypoints] = useState<WaypointStore>({ nextNumber: 1, points: [] });
+  const [waypointsReady, setWaypointsReady] = useState(false);
+  const [waypointsError, setWaypointsError] = useState<string>();
+  const [navigationSelection, setNavigationSelection] = useState<NavigationSelection>();
+  const [mapViewError, setMapViewError] = useState<string>();
+  const [waypointsDialog, setWaypointsDialog] = useState<{ position: WaypointPosition } | { point: Waypoint } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const chartViewRef = useRef<ChartViewHandle>(null);
   /** Latest layer stack, for async handlers (downloads) that finish after other changes. */
   const layersRef = useRef(layers);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const waypointsRef = useRef(waypoints);
+  const waypointWriting = useRef(false);
+  const navigationRef = useRef<NavigationSelection>(undefined);
+
+  const selectNavigation = (selection: NavigationSelection | undefined) => {
+    navigationRef.current = selection;
+    setNavigationSelection(selection);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadWaypoints().then((saved) => {
+      if (cancelled) return;
+      waypointsRef.current = saved;
+      setWaypoints(saved);
+      setWaypointsReady(true);
+    }).catch((e: unknown) => {
+      if (!cancelled) setWaypointsError(`Cannot restore waypoints: ${e instanceof Error ? e.message : String(e)}. Waypoint changes are disabled.`);
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -164,7 +195,38 @@ export default function App() {
     setNotices((n) => [...n, `Cannot show ${layer ? chartTitle(layer.chart) : 'chart'}: ${message}`]);
   };
 
+  const editWaypoint = (number: number) => {
+    if (waypointWriting.current) {
+      setNotices((current) => [...current, 'A waypoint change is still being saved. Please try again.']);
+      return;
+    }
+    const point = waypointsRef.current.points.find((item) => item.number === number);
+    if (!point) {
+      setNotices((current) => [...current, 'This waypoint no longer exists.']);
+      return;
+    }
+    setWaypointsDialog({ point });
+  };
+
+  const persistWaypoints = async (next: WaypointStore) => {
+    if (waypointWriting.current) throw new Error('Another waypoint change is still being saved.');
+    waypointWriting.current = true;
+    try {
+      await saveWaypoints(next);
+      waypointsRef.current = next;
+      setWaypoints(next);
+      const current = navigationRef.current;
+      if (current && !next.points.some((point) => point.number === current.number)) {
+        selectNavigation(undefined);
+        setNotices((current) => [...current, 'Navigation stopped: the target waypoint was deleted.']);
+      }
+    } finally {
+      waypointWriting.current = false;
+    }
+  };
+
   const subtitle = layers.length === 1 ? chartTitle(layers[0].chart) : layers.length > 1 ? `${layers.length} charts` : '';
+  const navigationTarget = waypoints.points.find((point) => point.number === navigationSelection?.number);
 
   return (
     <div className="app">
@@ -178,8 +240,21 @@ export default function App() {
 
       <main className="content">
         {storageReady && zoomSettingsReady ? (
-          <ChartView layers={layers} onLayersChange={updateLayers} onLayerError={handleLayerError}
-            positionMode={positionMode} onPositionModeChange={setPositionMode} zoomVisibility={zoomVisibility} />
+          <ChartView ref={chartViewRef} layers={layers} onLayersChange={updateLayers} onLayerError={handleLayerError}
+            positionMode={positionMode} onPositionModeChange={setPositionMode} zoomVisibility={zoomVisibility}
+            onMapViewError={setMapViewError}
+            navigationTarget={navigationTarget}
+            onStopNavigation={() => selectNavigation(undefined)}
+            onArrive={(point, accuracy) => {
+              if (navigationRef.current !== navigationSelection) return;
+              selectNavigation(undefined);
+              const warning = accuracy > WAYPOINT_ARRIVAL_NM * 1852
+                ? ` GPS accuracy ±${Math.ceil(accuracy)} m exceeds the arrival radius; arrival is uncertain.` : '';
+              setNotices((current) => [...current, `Reported arrival at waypoint ${point.number} (${point.name}). Navigation stopped.${warning}`]);
+            }}
+            waypoints={waypoints.points} onEditWaypoint={editWaypoint} onAddWaypoint={(position) => {
+              setWaypointsDialog({ position });
+            }} />
         ) : (
           <div className="chart-view"><div className="chart-overlay">Restoring charts…</div></div>
         )}
@@ -190,23 +265,42 @@ export default function App() {
             ))}
           </div>
         )}
-        {(storageError || zoomSettingsError) && (
+        {(storageError || zoomSettingsError || waypointsError || mapViewError) && (
           <div className="storage-error" role="alert">
             {storageError && <div>{storageError}</div>}
             {zoomSettingsError && <div>{zoomSettingsError}</div>}
+            {waypointsError && <div>{waypointsError}</div>}
+            {mapViewError && <div>{mapViewError}</div>}
           </div>
         )}
       </main>
 
       <SideMenu
         open={menuOpen}
-        hasChart={layers.length > 0}
+        waypointsReady={waypointsReady}
+        waypoints={waypoints.points}
+        navigationNumber={navigationSelection?.number}
+        onFindWaypoint={(point) => {
+          if (!chartViewRef.current) return 'The map is not ready to find a waypoint.';
+          const error = chartViewRef.current.centerWaypoint(point);
+          if (!error) setMenuOpen(false);
+          return error;
+        }}
+        onNavigateWaypoint={(point) => {
+          selectNavigation({ number: point.number });
+          setMenuOpen(false);
+        }}
+        onEditWaypoint={(point) => editWaypoint(point.number)}
+        onDeleteWaypoints={async (numbers) => {
+          const current = waypointsRef.current;
+          await persistWaypoints({ ...current, points: current.points.filter((point) => !numbers.includes(point.number)) });
+        }}
         onZoomSettings={() => {
           setMenuOpen(false);
           setZoomSettingsOpen(true);
         }}
         charts={[...layers].reverse().map((layer) => ({
-          id: layer.id, title: chartTitle(layer.chart), visible: layer.visible, filterCode: chartDetailCode(layer.chart),
+          id: layer.id, title: chartTitle(layer.chart), visible: layer.visible,
         }))}
         onSetChartEnabled={(id, enabled) => updateLayers(layersRef.current.map((layer) =>
           layer.id === id ? { ...layer, visible: enabled } : layer))}
@@ -226,14 +320,19 @@ export default function App() {
           setMenuOpen(false);
           fileInputRef.current?.click();
         }}
-        onClear={() => {
-          setMenuOpen(false);
-          updateLayers([]);
-        }}
       />
 
       {dialogOpen && (
         <DownloadDialog busy={busy} error={error} onCancel={() => setDialogOpen(false)} onDownload={handleDownload} />
+      )}
+      {waypointsDialog && (
+        <WaypointsDialog store={waypoints}
+          initialPosition={'position' in waypointsDialog ? waypointsDialog.position : undefined}
+          initialWaypoint={'point' in waypointsDialog ? waypointsDialog.point : undefined}
+          saveAvailable={waypointsReady}
+          onNavigate={(number) => selectNavigation({ number })}
+          onClose={() => setWaypointsDialog(null)}
+          onSave={persistWaypoints} />
       )}
       {zoomSettingsOpen && (
         <ZoomVisibilityDialog

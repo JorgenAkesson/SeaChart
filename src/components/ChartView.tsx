@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { chartTitle, type ChartFile } from "../chart/chartFile";
 import { isGeoreferenced, type LayerSpec } from "../chart/ChartLayer";
 import { ChartViewport, type ZoomState } from "../chart/ChartViewport";
@@ -6,13 +6,19 @@ import { formatLatLon, worldToLatLon, type NauticalScaleBar } from "../chart/geo
 import {
   positionChartError,
   validPosition,
+  waypointNavigation,
+  formatNavigation,
+  WAYPOINT_ARRIVAL_NM,
   type PositionMode,
 } from "../chart/position";
 import { useDevicePosition } from "./useDevicePosition";
 import { useDemoPosition } from "./useDemoPosition";
 import { chartAllowedAtSpan, type ZoomVisibilitySettings } from "../chart/zoomVisibility";
+import type { Waypoint, WaypointPosition } from "../chart/waypoints";
+import { loadMapView, saveMapView, type SavedMapView } from "../chart/mapViewStorage";
 
 interface ChartViewProps {
+  ref?: Ref<ChartViewHandle>;
   /** Chart layers, bottom to top. */
   layers: LayerSpec[];
   onLayersChange: (layers: LayerSpec[]) => void;
@@ -20,6 +26,17 @@ interface ChartViewProps {
   positionMode: PositionMode;
   onPositionModeChange: (mode: PositionMode) => void;
   zoomVisibility: ZoomVisibilitySettings;
+  waypoints: Waypoint[];
+  onAddWaypoint: (position: WaypointPosition) => void;
+  onEditWaypoint: (number: number) => void;
+  onMapViewError: (message: string | undefined) => void;
+  navigationTarget?: Waypoint;
+  onStopNavigation: () => void;
+  onArrive: (point: Waypoint, accuracy: number) => void;
+}
+
+export interface ChartViewHandle {
+  centerWaypoint: (point: WaypointPosition) => string | undefined;
 }
 
 type Panel =
@@ -28,18 +45,35 @@ type Panel =
   | { kind: "info"; id: string };
 
 export function ChartView({
+  ref,
   layers,
   onLayersChange,
   onLayerError,
   positionMode,
   onPositionModeChange,
   zoomVisibility,
+  waypoints,
+  onAddWaypoint,
+  onEditWaypoint,
+  onMapViewError,
+  navigationTarget,
+  onStopNavigation,
+  onArrive,
 }: ChartViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const positionRef = useRef<HTMLSpanElement>(null);
   const viewportRef = useRef<ChartViewport | null>(null);
   const errorRef = useRef(onLayerError);
+  const mapViewErrorRef = useRef(onMapViewError);
+  const waypointTapRef = useRef(onEditWaypoint);
+  const initialMapView = useRef<SavedMapView | undefined>(undefined);
+  const chartMenuRef = useRef<HTMLDivElement>(null);
+
+  useImperativeHandle(ref, () => ({
+    centerWaypoint: (point) => viewportRef.current
+      ? viewportRef.current.centerWaypoint(point) : "The map is not ready to find a waypoint.",
+  }), []);
 
   /** Decode time per ready layer id. */
   const [decoded, setDecoded] = useState<Record<string, number>>({});
@@ -47,6 +81,9 @@ export function ChartView({
   const [positionInBounds, setPositionInBounds] = useState(false);
   const [zoom, setZoom] = useState<ZoomState>({ factor: 1, min: 0.5, max: 1 });
   const [scaleBar, setScaleBar] = useState<NauticalScaleBar>();
+  const [waypointError, setWaypointError] = useState<string>();
+  const [chartMenu, setChartMenu] = useState<{ point: WaypointPosition; x: number; y: number }>();
+  const [distanceTarget, setDistanceTarget] = useState<WaypointPosition>();
   const effectiveLayers = useMemo(() => layers.map((layer) => ({
     ...layer,
     visible: layer.visible && chartAllowedAtSpan(layer.chart, zoom.verticalNm, zoomVisibility),
@@ -57,7 +94,7 @@ export function ChartView({
     error: positionError,
     foreground,
   } = useDevicePosition(positionMode === "device" && !chartError);
-  const demo = useDemoPosition(positionMode === "demo");
+  const demo = useDemoPosition(positionMode === "demo", navigationTarget);
   const position =
     positionMode === "demo"
       ? demo
@@ -65,17 +102,53 @@ export function ChartView({
         ? devicePosition
         : undefined;
   const tracking = positionMode !== "off";
+  const currentFix = tracking && foreground && !chartError && position && validPosition(position)
+    ? position : undefined;
+  const navigation = currentFix && navigationTarget ? waypointNavigation(currentFix, navigationTarget) : undefined;
+  const distance = currentFix && distanceTarget ? waypointNavigation(currentFix, distanceTarget) : undefined;
 
   useEffect(() => {
     errorRef.current = onLayerError;
   }, [onLayerError]);
 
   useEffect(() => {
+    mapViewErrorRef.current = onMapViewError;
+  }, [onMapViewError]);
+
+  useEffect(() => {
+    waypointTapRef.current = onEditWaypoint;
+  }, [onEditWaypoint]);
+
+  useEffect(() => {
+    try {
+      initialMapView.current = loadMapView();
+    } catch (e) {
+      initialMapView.current = undefined;
+      mapViewErrorRef.current(`Cannot restore map view: ${e instanceof Error ? e.message : String(e)}. Fitting charts instead.`);
+    }
     const viewport = new ChartViewport(
       canvasRef.current!,
       containerRef.current!,
     );
+    let lastSaved = initialMapView.current ? JSON.stringify(initialMapView.current) : undefined;
+    let saveFailed = false;
+    const persistView = () => {
+      const current = viewport.getMapView();
+      if (!current) return;
+      const serialized = JSON.stringify(current);
+      if (serialized === lastSaved) return;
+      try {
+        saveMapView(current);
+        lastSaved = serialized;
+        if (saveFailed) mapViewErrorRef.current(undefined);
+        saveFailed = false;
+      } catch (e) {
+        saveFailed = true;
+        mapViewErrorRef.current(`Cannot save map view: ${e instanceof Error ? e.message : String(e)}. Position and zoom may not be restored.`);
+      }
+    };
     viewport.onDraw = (center, geo, nextZoom, nextScaleBar) => {
+      persistView();
       setZoom((current) => current.factor === nextZoom.factor && current.min === nextZoom.min && current.max === nextZoom.max &&
         current.verticalNm === nextZoom.verticalNm
         ? current : nextZoom);
@@ -89,8 +162,32 @@ export function ChartView({
     };
     viewport.onLayerReady = (id, ms) => setDecoded((d) => ({ ...d, [id]: ms }));
     viewport.onLayerError = (id, message) => errorRef.current(id, message);
+    viewport.onWaypointTap = (number) => {
+      setDistanceTarget(undefined);
+      waypointTapRef.current(number);
+    };
+    viewport.onChartTap = (clientX, clientY) => {
+      setDistanceTarget(undefined);
+      try {
+        const point = viewport.waypointPositionAt(clientX, clientY);
+        const rect = containerRef.current!.getBoundingClientRect();
+        setWaypointError(undefined);
+        setChartMenu({
+          point,
+          x: Math.max(8, Math.min(clientX - rect.left, rect.width - 198)),
+          y: Math.max(8, Math.min(clientY - rect.top, rect.height - 108)),
+        });
+      } catch (e) {
+        setWaypointError(e instanceof Error ? e.message : String(e));
+      }
+    };
     viewportRef.current = viewport;
+    const onVisibilityChange = () => { if (document.hidden) persistView(); };
+    window.addEventListener("pagehide", persistView);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      window.removeEventListener("pagehide", persistView);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       viewport.destroy();
       viewportRef.current = null;
     };
@@ -101,22 +198,58 @@ export function ChartView({
   }, [zoomVisibility]);
 
   useEffect(() => {
-    viewportRef.current?.setLayers(layers);
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    viewport.setLayers(layers);
+    const saved = initialMapView.current;
+    initialMapView.current = undefined;
+    if (saved && layers.length > 0 && !viewport.restoreMapView(saved)) {
+      mapViewErrorRef.current("The saved map view does not match the loaded charts. Fitting charts instead.");
+    }
   }, [layers]);
 
   useEffect(() => {
-    const fix =
-      tracking &&
-      foreground &&
-      !chartError &&
-      position &&
-      validPosition(position)
-        ? position
-        : undefined;
+    viewportRef.current?.setWaypoints(waypoints);
+  }, [waypoints]);
+
+  useEffect(() => {
+    viewportRef.current?.setNavigationTarget(navigationTarget);
+  }, [navigationTarget]);
+
+  useEffect(() => {
+    viewportRef.current?.setDistanceTarget(distanceTarget);
+  }, [distanceTarget]);
+
+  useEffect(() => {
+    if (!chartMenu) return;
+    chartMenuRef.current?.querySelector("button")?.focus();
+    const dismissOutside = (event: PointerEvent | WheelEvent) => {
+      if (event.target instanceof Node && !chartMenuRef.current?.contains(event.target)) setChartMenu(undefined);
+    };
+    const dismissEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setChartMenu(undefined);
+    };
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("wheel", dismissOutside);
+    document.addEventListener("keydown", dismissEscape);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("wheel", dismissOutside);
+      document.removeEventListener("keydown", dismissEscape);
+    };
+  }, [chartMenu]);
+
+  useEffect(() => {
+    if (navigationTarget && navigation && currentFix && navigation.distanceNm <= WAYPOINT_ARRIVAL_NM) {
+      onArrive(navigationTarget, currentFix.accuracy);
+    }
+  }, [navigationTarget, navigation, currentFix, onArrive]);
+
+  useEffect(() => {
     setPositionInBounds(
-      viewportRef.current?.setPosition(fix, positionMode === "demo") ?? false,
+      viewportRef.current?.setPosition(currentFix, positionMode === "demo") ?? false,
     );
-  }, [layers, tracking, foreground, chartError, position, positionMode, zoom.verticalNm, zoomVisibility]);
+  }, [layers, currentFix, positionMode, zoom.verticalNm, zoomVisibility]);
 
   const readyCount = layers.filter((l) => decoded[l.id] !== undefined).length;
   const decodingCount = layers.length - readyCount;
@@ -142,6 +275,20 @@ export function ChartView({
   return (
     <div className="chart-view" ref={containerRef}>
       <canvas ref={canvasRef} className="chart-canvas" />
+      {waypointError && <div className="toast" role="alert" onClick={() => setWaypointError(undefined)}>{waypointError}</div>}
+
+      {chartMenu && (
+        <div
+          ref={chartMenuRef}
+          className="chart-click-menu"
+          role="group"
+          aria-label="Chart options"
+          style={{ left: chartMenu.x, top: chartMenu.y }}
+        >
+          <button type="button" onClick={() => { onAddWaypoint(chartMenu.point); setChartMenu(undefined); }}>Set waypoint</button>
+          <button type="button" onClick={() => { setDistanceTarget(chartMenu.point); setChartMenu(undefined); }}>Distance to here</button>
+        </div>
+      )}
 
       {layers.length === 0 && (
         <div className="chart-overlay">
@@ -280,15 +427,43 @@ export function ChartView({
         </div>
       )}
 
-      {tracking && (
+      {(tracking || navigationTarget || distanceTarget) && (
         <div
           className={`location-status${positionMode === "demo" ? " demo-status" : ""}`}
           role="status"
           aria-live="polite"
         >
-          {positionMode === "demo" ? (
+          {navigationTarget && (
+            <div className="navigation-status">
+              <strong>Navigation active: #{navigationTarget.number} {navigationTarget.name}</strong>
+              {navigation && currentFix ? (
+                <>
+                  <div>{formatNavigation(navigation)}</div>
+                  {currentFix.accuracy > WAYPOINT_ARRIVAL_NM * 1852 && (
+                    <div>GPS accuracy ±{Math.ceil(currentFix.accuracy)} m exceeds the 9.26 m arrival radius.</div>
+                  )}
+                </>
+              ) : (
+                <div>{!tracking ? "Start location tracking or demo GPS to get a position."
+                  : !foreground ? "Waiting for the app to return to the foreground."
+                    : chartError ?? positionError ?? "Waiting for a current position…"}</div>
+              )}
+              <button type="button" onClick={onStopNavigation}>Stop navigation</button>
+            </div>
+          )}
+          {distanceTarget && (
+            <div className="distance-status">
+              <strong>Distance to selected point</strong>
+              <div>{distance ? `${distance.distanceNm.toFixed(3)} NM`
+                : !tracking ? "Start location tracking or demo GPS to get a position."
+                  : !foreground ? "Waiting for the app to return to the foreground."
+                    : chartError ?? positionError ?? "Waiting for a current position…"}</div>
+              <button type="button" onClick={() => setDistanceTarget(undefined)}>Clear distance</button>
+            </div>
+          )}
+          {tracking && (positionMode === "demo" ? (
             <>
-              <strong>DEMO GPS — simulated position near Varberg</strong>
+              <strong>DEMO GPS — simulated position</strong>
               <div>
                 {position && validPosition(position)
                   ? `${formatLatLon(position.latitude, position.longitude)} · 8 knots${!chartError && !positionInBounds ? " · outside chart bounds" : ""}`
@@ -304,7 +479,7 @@ export function ChartView({
                 (position && validPosition(position)
                   ? `${formatLatLon(position.latitude, position.longitude)} · accuracy ±${Math.ceil(position.accuracy)} m${positionInBounds ? "" : " · outside chart bounds"}`
                   : "Waiting for a current location…"))))
-          )}
+          ))}
           <div>Chart alignment is approximate; not for navigation.</div>
         </div>
       )}

@@ -9,11 +9,40 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     For a `.BSB` URL, all the KAP panels it lists are downloaded from the same folder.
   - **Open chart files…** – pick one or more chart files stored on the tablet.
   - **Start demo GPS (Varberg)** / **Stop demo GPS** – simulate a sailing position on a fictional
-    loop offshore near Varberg, Sweden, at approximately eight knots. The demo is clearly marked,
+    loop offshore near Varberg, Sweden, at approximately eight knots. When navigating to a waypoint,
+    the simulated boat steers toward it with slight course variations. On arrival or when navigation
+    stops, it continues sailing from its current position. The demo is clearly marked,
     does not use GPS permission, replaces device tracking while active, and is not saved across
     app restarts. Stop it and start location tracking again to use the device's actual position.
     The route is illustrative only, not a navigable route.
-  - **Close all charts**
+  - **Waypoints** – expand the menu section to view saved waypoints, edit their names and
+    latitude/longitude in decimal degrees, or delete them. Search by name or number, select
+    individual results or all filtered results, and delete selected points. Changing the
+    search clears the selection. To create one, tap or click a position on a visible,
+    georeferenced WGS84 chart, choose **Set waypoint**, then save the proposed name and coordinates.
+    Small purple markers show each waypoint's name; tap or click a marker to edit it.
+    **Find** centers the chart on a waypoint without changing the zoom, including when it lies
+    outside the opened charts. A visible georeferenced WGS84 chart is required.
+    Deleting points leaves gaps
+    and numbers are not reused, even after deleting every point. Waypoints persist separately
+    from charts, survive app restarts and closing charts, and move correctly with map pan/zoom.
+    Failed saves are reported and do not change the stored list or map. If saved waypoint
+    data cannot be loaded, changes are disabled to avoid overwriting it.
+    **Navigate** selects one waypoint and displays a dashed line labeled with the true rhumb-line
+    bearing and distance from the current position (for example, `3°T · 2.705 NM`, where `T`
+    means true). In the create or edit dialog, **Save and navigate** saves the waypoint before
+    starting navigation. A failed save leaves the dialog open and does not change navigation.
+    Start location tracking or demo GPS separately; without
+    a current fix the active selection waits. Stop it using **Stop navigation**, or select another
+    waypoint. Navigation stops when the reported position reaches 0.005 NM
+    (9.26 m), or when the target is deleted, and does not resume after an app restart. GPS uncertainty can exceed
+    that radius and cause an incorrect or missed arrival; an accuracy warning is shown when it
+    does. This display does not account for obstacles or chart errors and must not be used for navigation.
+  - Tap or click the chart and choose **Distance to here** to show a line and live rhumb-line
+    distance from the current GPS position. It waits for a position if GPS is unavailable;
+    Tap the chart again or use **Clear distance** to remove it. This measurement is independent of waypoint navigation,
+    is not saved across app restarts, and is not for navigation.
+    Dismiss the chart options menu by tapping outside it or pressing Escape.
   - **Chart visibility by zoom…** – saved automatic visibility rules based on the character
     count of the prefix before the first blank in the BSB catalog's `CHT/NA` value.
     For example, `CHT/NA=SE12 Varberg,NU=123` uses only `SE12` (four characters).
@@ -33,10 +62,8 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Charts without a 1–4 character prefix followed by a name stay hidden at every
     zoom level while these rules are enabled.
     Manually hidden charts stay hidden.
-  - **Remove opened charts** – expand the collapsed list in the menu to remove individual charts by name.
-    The **Filter** column shows the CHT/NA prefix used for zoom visibility (for example, `SE12`),
-    or `-` when no prefix is available.
-    **Enabled / Disabled** shows each chart's current state; click to toggle it. Disabled charts stay loaded but are
+  - **Charts** – expand the collapsed list in the menu to remove individual charts by name.
+    The on/off switch shows each chart's enabled state; click to toggle it. Disabled charts stay loaded but are
     never shown, regardless of zoom. This choice is saved and matches the chart-list visibility checkbox.
     Enabling a chart still requires its zoom threshold to be met.
     Search by chart name (case-insensitive), select individual results or all filtered charts,
@@ -49,6 +76,11 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
   - Open charts, their layer order, visibility, and catalog information are saved locally and
     restored when the app is reopened. Closing a chart removes it from the saved session.
     Local storage space is required; the app reports storage errors.
+    The map centre and zoom are also restored, rather than fitting the charts on every launch.
+    The view is saved while navigating and when backgrounding/closing the app. A changed
+    screen size keeps the same centre and chart magnification, showing more or less area.
+    New charts and the Fit button still adjust the view normally. With no saved view (or an
+    incompatible view), charts are fitted. View-storage failures are reported.
   - New charts are stacked by scale (most detailed on top), and the view zooms to them.
   - **≣** button opens the chart list: show/hide, move up/down, zoom to chart (◎), chart info (i), close (✕).
   - Decoding runs in a Web Worker (a 12000×9000 chart decodes in well under a second).
@@ -101,8 +133,11 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
 | `src/components/ChartView.tsx` | Canvas chart area, controls, chart list and info panels |
 | `src/chart/chartFile.ts` | Open/download a chart file, format detection |
 | `src/chart/chartStorage.ts` | Save and restore chart layers in local IndexedDB storage |
+| `src/chart/mapViewStorage.ts` | Save and restore map centre and magnification in local storage |
 | `src/chart/zoomVisibility.ts` | CHT/NA-prefix-length visibility by vertical NM span and settings validation |
 | `src/components/ZoomVisibilityDialog.tsx` | Configure and save zoom visibility thresholds |
+| `src/chart/waypoints.ts` | Waypoint data, validation and permanent numbering |
+| `src/components/WaypointsDialog.tsx` | Create and edit saved waypoints |
 | `src/chart/position.ts` | Validate GPS fixes and chart compatibility |
 | `src/chart/demoPosition.ts` | Generate a fictional sailing position near Varberg |
 | `src/components/useDevicePosition.ts` | Opt-in foreground device location tracking |
