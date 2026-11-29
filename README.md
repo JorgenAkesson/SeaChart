@@ -1,4 +1,4 @@
-# SeaChart
+# SeaChart By Jörgen
 
 Android tablet app for viewing sea charts, built with **React + TypeScript (Vite)** and packaged for Android with **Capacitor**.
 
