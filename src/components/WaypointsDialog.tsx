@@ -6,6 +6,7 @@ interface WaypointsDialogProps {
   initialPosition?: WaypointPosition;
   initialWaypoint?: Waypoint;
   saveAvailable: boolean;
+  addToRoute?: boolean;
   onNavigate: (number: number) => void;
   onSave: (store: WaypointStore) => Promise<void>;
   onClose: () => void;
@@ -18,7 +19,7 @@ interface Draft {
   longitude: string;
 }
 
-export function WaypointsDialog({ store, initialPosition, initialWaypoint, saveAvailable, onNavigate, onSave, onClose }: WaypointsDialogProps) {
+export function WaypointsDialog({ store, initialPosition, initialWaypoint, saveAvailable, addToRoute, onNavigate, onSave, onClose }: WaypointsDialogProps) {
   const [draft, setDraft] = useState<Draft>(() => initialWaypoint ? {
     number: initialWaypoint.number,
     name: initialWaypoint.name,
@@ -92,9 +93,9 @@ export function WaypointsDialog({ store, initialPosition, initialWaypoint, saveA
             {error && <div className="dialog-error" role="alert">{error}</div>}
             <div className="dialog-actions">
               <button type="button" disabled={busy} onClick={onClose}>Cancel</button>
-              <button type="button" disabled={!saveAvailable || !valid || busy}
-                onClick={() => submit(true)}>Save and navigate</button>
-              <button type="submit" className="primary" disabled={!saveAvailable || !valid || busy}>{busy ? 'Saving…' : 'Save waypoint'}</button>
+              {!addToRoute && <button type="button" disabled={!saveAvailable || !valid || busy}
+                onClick={() => submit(true)}>Save and navigate</button>}
+              <button type="submit" className="primary" disabled={!saveAvailable || !valid || busy}>{busy ? 'Saving…' : addToRoute ? 'Save and add to route' : 'Save waypoint'}</button>
             </div>
           </form>
       </section>

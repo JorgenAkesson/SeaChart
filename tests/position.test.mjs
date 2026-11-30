@@ -17,6 +17,12 @@ let waypoints;
 let mapViewStorage;
 let ChartView;
 let App;
+let routes;
+let RoutesSettings;
+let SideMenu;
+let tracks;
+let RouteEditor;
+let TrackSettings;
 
 before(async () => {
   server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
@@ -30,6 +36,12 @@ before(async () => {
   mapViewStorage = await server.ssrLoadModule('/src/chart/mapViewStorage.ts');
   ({ ChartView } = await server.ssrLoadModule('/src/components/ChartView.tsx'));
   ({ default: App } = await server.ssrLoadModule('/src/App.tsx'));
+  routes = await server.ssrLoadModule('/src/chart/routes.ts');
+  ({ RoutesSettings } = await server.ssrLoadModule('/src/components/RoutesSettings.tsx'));
+  ({ SideMenu } = await server.ssrLoadModule('/src/components/SideMenu.tsx'));
+  tracks = await server.ssrLoadModule('/src/chart/tracks.ts');
+  ({ RouteEditor } = await server.ssrLoadModule('/src/components/RouteEditor.tsx'));
+  ({ TrackSettings } = await server.ssrLoadModule('/src/components/TrackSettings.tsx'));
 });
 
 after(async () => {
@@ -40,6 +52,9 @@ function makeViewport() {
   const viewport = Object.create(ChartViewport.prototype);
   viewport.zoomVisibility = zoomVisibility.DEFAULT_ZOOM_VISIBILITY;
   viewport.waypoints = [];
+  viewport.routeWaypointNumbers = [];
+  viewport.routePathNumbers = [];
+  viewport.tracks = [];
   return viewport;
 }
 
@@ -69,6 +84,261 @@ function layer(datum, visible = true, refs = [
   return { visible, chart: { kap: { datum, refs } } };
 }
 
+test('routes share waypoint references, preserve order and allow empty routes without changing waypoints', () => {
+  const points = [1, 2, 3].map((number) => ({ number, name: `Point ${number}`, latitude: 0, longitude: number }));
+  const snapshot = structuredClone(points);
+  let store = routes.putRoute({ nextId: 1, routes: [] }, { name: ' First ', waypointNumbers: [3, 1] }, points);
+  store = routes.putRoute(store, { name: 'Second', waypointNumbers: [1, 2] }, points);
+  assert.equal(store.routes[0].name, 'First');
+  assert.deepEqual(store.routes.map((route) => route.waypointNumbers), [[3, 1], [1, 2]]);
+  store = routes.putRoute(store, { name: 'Reordered', waypointNumbers: [1, 3] }, points, 1);
+  assert.equal(store.nextId, 3);
+  assert.deepEqual(store.routes[0].waypointNumbers, [1, 3]);
+  const remaining = routes.removeMissingRouteWaypoints(store, points.filter((point) => point.number !== 1));
+  assert.deepEqual(remaining.routes.map((route) => route.waypointNumbers), [[3], [2]]);
+  const empty = routes.removeMissingRouteWaypoints(remaining, []);
+  assert.deepEqual(empty.routes.map((route) => route.waypointNumbers), [[], []]);
+  assert.equal(empty.routes.length, 2);
+  assert.deepEqual(points, snapshot);
+  assert.throws(() => routes.putRoute(store, { name: 'Broken', waypointNumbers: [4] }, points), /missing waypoint/);
+  assert.throws(() => routes.putRoute(store, { name: 'Duplicate', waypointNumbers: [1, 1] }, points), /only once/);
+  assert.throws(() => routes.putRoute(store, { name: '', waypointNumbers: [] }, points), /route name/);
+  assert.equal(routes.isRouteStore({ nextId: 1, routes: [] }), true);
+  assert.equal(routes.isRouteStore({ nextId: 2, routes: [{ id: 1, name: 'Bad', waypointNumbers: [-1] }] }), false);
+  assert.equal(routes.isRouteStore({ nextId: 2, routes: [store.routes[0], store.routes[0]] }), false);
+});
+
+test('route navigation advances once per fresh fix and completes only after its final waypoint', () => {
+  const route = { id: 1, name: 'Trip', waypointNumbers: [1, 2, 3] };
+  const first = { kind: 'route', routeId: 1, number: 1 };
+  const second = routes.advanceRouteNavigation(first, route, 1000);
+  assert.equal(second.number, 2);
+  assert.equal(routes.advanceRouteNavigation(second, route, 1000), second);
+  assert.equal(routes.advanceRouteNavigation(second, route, 999), second);
+  const last = routes.advanceRouteNavigation(second, route, 2000);
+  assert.equal(last.number, 3);
+  assert.equal(routes.advanceRouteNavigation(last, route, 3000), undefined);
+  assert.equal(routes.advanceRouteNavigation(first, { ...route, waypointNumbers: [1] }, 1000), undefined);
+});
+
+test('active route edits keep the target or advance to its next remaining successor', () => {
+  const previous = { id: 1, name: 'Trip', waypointNumbers: [1, 2, 3, 4] };
+  const active = { kind: 'route', routeId: 1, number: 2, lastArrivalTimestamp: 1000 };
+  assert.equal(routes.reconcileRouteNavigation(active, previous, { ...previous, waypointNumbers: [4, 2, 1] }), active);
+  assert.deepEqual(routes.reconcileRouteNavigation(active, previous, { ...previous, waypointNumbers: [1, 4] }), { ...active, number: 4 });
+  assert.equal(routes.reconcileRouteNavigation(active, previous, { ...previous, waypointNumbers: [1] }), undefined);
+  assert.equal(routes.reconcileRouteNavigation(active, previous, { ...previous, waypointNumbers: [] }), undefined);
+  assert.equal(routes.reconcileRouteNavigation(active, previous, undefined), undefined);
+});
+
+test('route settings disable starting an empty route but keep it editable and deletable', () => {
+  const html = renderToStaticMarkup(createElement(RoutesSettings, {
+    routes: [{ id: 1, name: 'Empty', waypointNumbers: [] }],
+    waypoints: [], editingRoute: false, onStart() {}, onEdit() {}, async onDelete() {},
+  }));
+  assert.match(html, /disabled="">Start/);
+  assert.match(html, /<button type="button">Edit<\/button>/);
+  assert.match(html, /<button type="button">Delete<\/button>/);
+  assert.match(html, /Empty route/);
+});
+
+test('routes appear in an expandable side-menu section like waypoints and charts', () => {
+  const html = renderToStaticMarkup(createElement(SideMenu, {
+    open: true, routesReady: true, routes: [{ id: 1, name: 'Trip', waypointNumbers: [1] }],
+    editingRoute: false, charts: [{ id: '1', title: 'Chart', visible: true }],
+    waypointsReady: true, waypoints: [{ number: 1, name: 'Harbour', latitude: 0, longitude: 0 }],
+    showZoomPanel: false, demoActive: false,
+  }));
+  for (const section of ['Waypoints', 'Routes', 'Charts']) {
+    assert.ok(html.includes(`<details class="menu-chart-list"><summary>${section} (1)</summary>`));
+  }
+  assert.match(html, /class="routes-settings"/);
+  assert.match(html, /aria-label="Route Trip"/);
+  assert.doesNotMatch(html, /role="dialog"|Routes settings/);
+});
+
+test('inline route settings preserve the route-editing guard', () => {
+  const html = renderToStaticMarkup(createElement(RoutesSettings, {
+    routes: [{ id: 1, name: 'Trip', waypointNumbers: [1] }],
+    waypoints: [{ number: 1, name: 'Harbour', latitude: 0, longitude: 0 }],
+    editingRoute: true, onStart() {}, onEdit() {}, async onDelete() {},
+  }));
+  for (const action of ['Start', 'Edit', 'Delete']) {
+    assert.ok(html.includes(`<button type="button" disabled="">${action}</button>`));
+  }
+  assert.match(html, /Save or cancel route editing before changing routes/);
+});
+
+test('stored movement tracks retain old positions in time order and separate device and demo paths', () => {
+  const first = { trackId: 'trip', source: 'device', latitude: 0, longitude: 179.5, timestamp: 1000 };
+  const second = { ...first, longitude: -179.5, timestamp: 2000 };
+  const demo = { ...first, trackId: 'simulation', source: 'demo', timestamp: 3000 };
+  const restored = tracks.restoreTracks([second, demo, first]);
+  assert.deepEqual(restored.map((track) => track.points), [[first, second], [demo]]);
+  const next = { ...second, timestamp: 4000 };
+  const appended = tracks.appendTrackPoint(restored, next);
+  assert.deepEqual(appended[0].points, [first, second, next]);
+  assert.deepEqual(restored[0].points, [first, second]);
+  assert.deepEqual(tracks.appendTrackPoint([], demo)[0].points, [demo]);
+  for (const point of [null, { ...first, latitude: 90 }, { ...first, timestamp: NaN }, { ...first, source: 'off' }]) {
+    assert.throws(() => tracks.restoreTracks([point]), /invalid/);
+  }
+  assert.throws(() => tracks.restoreTracks([first, { ...second, source: 'demo' }]), /mixes/);
+});
+
+test('route creation and editing float without blocking map selection and expose movement controls', () => {
+  for (const id of [undefined, 1]) {
+    const html = renderToStaticMarkup(createElement(RouteEditor, {
+      draft: { id, name: 'Trip', waypointNumbers: [] }, waypoints: [],
+      onChange() {}, async onSave() {}, onCancel() {}, onHide() {},
+    }));
+    assert.match(html, /role="dialog" aria-modal="false"/);
+    assert.doesNotMatch(html, /class="dialog-backdrop"/);
+    assert.match(html, /aria-label="Move route editor"/);
+    assert.match(html, /Hide editor/);
+    assert.match(html, /Tap map markers/);
+    assert.match(html, /Save route/);
+  }
+});
+
+test('movement recording is directly below the zoom debug toggle, outside collapsed settings', () => {
+  const html = renderToStaticMarkup(createElement(SideMenu, {
+    open: true, routesReady: true, routes: [], editingRoute: false, charts: [],
+    waypointsReady: true, waypoints: [], showZoomPanel: false, demoActive: false,
+    movementTrackSettings: createElement(TrackSettings, {
+      enabled: false, ready: true, count: 0, async onChange() {}, async onRemoveAll() {},
+    }),
+  }));
+  assert.match(html, /Show zoom debug panel<\/label><label class="menu-item menu-debug-toggle"><input[^>]*\/>Record movement on map<\/label><details/);
+});
+
+test('route editor allows saving empty routes but starts only named routes with waypoints', () => {
+  for (const id of [undefined, 1]) {
+    for (const [name, waypointNumbers, disabled] of [['Trip', [], true], [' ', [1], true], ['Trip', [1], false]]) {
+      const html = renderToStaticMarkup(createElement(RouteEditor, {
+        draft: { id, name, waypointNumbers }, waypoints: [{ number: 1, name: 'Harbour', latitude: 0, longitude: 0 }],
+        onChange() {}, async onSave() {}, onCancel() {}, onHide() {},
+      }));
+      assert.ok(html.includes(`<button type="submit" value="start"${disabled ? ' disabled=""' : ''}>Start route</button>`));
+      if (name === 'Trip') assert.match(html, /<button type="submit" class="primary">Save route<\/button>/);
+    }
+  }
+});
+
+test('movement paths stay separate, cross the date line correctly and hide on incompatible charts', () => {
+  const operations = [];
+  const ctx = {
+    setTransform() {}, fillRect() {}, save() {}, restore() {}, beginPath() {}, fill() {}, arc() {},
+    setLineDash(dash) { this.dash = dash; },
+    moveTo: (x, y) => operations.push(['move', x, y]),
+    lineTo: (x, y) => operations.push(['line', x, y]),
+    stroke() { operations.push(['stroke', this.strokeStyle, this.dash]); },
+  };
+  const viewport = makeViewport();
+  viewport.canvas = { width: 400, height: 400, getContext: () => ctx };
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 100, ox: -17_900, oy: 100 };
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: 179, x1: 181, y0: -1, y1: 1 }, draw: () => true,
+  }];
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.requestDraw = () => {};
+  const point = { trackId: 'trip', source: 'device', latitude: 0, longitude: 179.5, timestamp: 1000 };
+  viewport.setTracks(tracks.restoreTracks([
+    point, { ...point, longitude: -179.5, timestamp: 2000 },
+    { ...point, trackId: 'demo', source: 'demo' }, { ...point, trackId: 'demo', source: 'demo', longitude: -179.5, timestamp: 2000 },
+  ]));
+  const previousWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  try {
+    viewport.draw();
+    assert.deepEqual(operations.filter((op) => op[0] === 'move').map((op) => op[1]), [50, 50]);
+    assert.deepEqual(operations.filter((op) => op[0] === 'line').map((op) => op[1]), [150, 150]);
+    const strokes = operations.filter((op) => op[0] === 'stroke');
+    assert.notEqual(strokes[0][1], strokes[1][1]);
+    assert.equal(strokes[0][2].length, 0);
+    assert.ok(strokes[1][2].length > 0);
+    viewport.layers[0].chart = layer('NAD27').chart;
+    operations.length = 0;
+    viewport.draw();
+    assert.equal(operations.length, 0);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test('active route paths join every waypoint in sailing order with a thin line, even without GPS', () => {
+  const operations = [];
+  const ctx = {
+    setTransform() {}, fillRect() {}, save() {}, restore() {}, beginPath() {}, arc() {}, fill() {},
+    setLineDash() {}, strokeText() {}, fillText() {},
+    moveTo: (x, y) => operations.push(['move', x, y]),
+    lineTo: (x, y) => operations.push(['line', x, y]),
+    stroke() { if (this.lineWidth === 1) operations.push(['stroke', this.lineWidth]); },
+  };
+  const viewport = makeViewport();
+  viewport.canvas = { width: 400, height: 400, getContext: () => ctx };
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 100, ox: -17_900, oy: 100 };
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: 179, x1: 182, y0: -1, y1: 1 }, draw: () => true,
+  }];
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.requestDraw = () => {};
+  const points = [
+    { number: 1, name: 'First', latitude: 0, longitude: 179.5 },
+    { number: 2, name: 'Next', latitude: 0, longitude: -179.5 },
+    { number: 3, name: 'Last', latitude: 0, longitude: -178.5 },
+  ];
+  viewport.setWaypoints(points);
+  viewport.setNavigationTarget(points[1]);
+  viewport.setRoutePath([1, 2, 3]);
+  const previousWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  const vertices = () => operations.filter((op) => op[0] === 'move' || op[0] === 'line').map((op) => op.slice(0, 2));
+  try {
+    viewport.draw();
+    assert.deepEqual(vertices(), [['move', 50], ['line', 150], ['line', 250]]);
+    assert.ok(operations.some((op) => op[0] === 'stroke' && op[1] === 1));
+    viewport.setRoutePath([3, 1, 2]);
+    operations.length = 0;
+    viewport.draw();
+    assert.deepEqual(vertices(), [['move', 250], ['line', 50], ['line', 150]]);
+
+    viewport.setRoutePath([2, 1]);
+    viewport.setWaypoints([{ ...points[0], longitude: 179.8 }, points[1], points[2]]);
+    operations.length = 0;
+    viewport.draw();
+    assert.deepEqual(vertices(), [['move', 150], ['line', 80]]);
+    viewport.view = { scale: 200, ox: -35_900, oy: 100 };
+    operations.length = 0;
+    viewport.draw();
+    assert.deepEqual(vertices(), [['move', 200], ['line', 60]]);
+
+    viewport.setRoutePath([1, 99, 2]);
+    operations.length = 0;
+    viewport.draw();
+    assert.equal(operations.filter((op) => op[0] === 'line').length, 0, 'missing waypoints do not create an invented leg');
+    for (const numbers of [[1], []]) {
+      viewport.setRoutePath(numbers);
+      operations.length = 0;
+      viewport.draw();
+      assert.deepEqual(vertices(), []);
+    }
+    viewport.setRoutePath([1, 2, 3]);
+    viewport.layers[0].chart = layer('NAD27').chart;
+    operations.length = 0;
+    viewport.draw();
+    assert.deepEqual(vertices(), []);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
 test('zoom debug setting hides the panel without hiding other chart controls', () => {
   const props = {
     layers: [{ id: '1', visible: true, chart: catalogChart('A') }],
@@ -88,10 +358,37 @@ test('zoom debug setting hides the panel without hiding other chart controls', (
     assert.match(tracking, /Waiting for GPS callback/);
     assert.doesNotMatch(hidden, /aria-label="Map zoom"/);
     assert.doesNotMatch(hidden, /class="chart-gps-dot"/);
-    assert.match(hidden, /aria-label="Zoom in"/);
+    assert.doesNotMatch(hidden, /class="chart-controls"/);
     assert.match(hidden, /chart-scale-container/);
+    for (const markup of [shown, hidden, tracking]) {
+      assert.doesNotMatch(markup, /aria-label="(?:Chart layers|Zoom in|Zoom out|Fit charts to view|Start location tracking|Stop location tracking|Stop demo GPS)"/);
+    }
+    assert.match(tracking, /aria-label="Center on my position"/);
   } finally {
     globalThis.document = previous;
+  }
+});
+
+test('active route navigation offers Edit route beside Stop navigation, unlike waypoint-only navigation', () => {
+  const previous = globalThis.document;
+  globalThis.document = { hidden: false };
+  try {
+    const props = {
+      layers: [], zoomVisibility: zoomVisibility.DEFAULT_ZOOM_VISIBILITY,
+      positionMode: 'off', waypoints: [], showZoomPanel: false,
+      navigationTarget: { number: 1, name: 'Harbour', latitude: 0, longitude: 0 },
+      onStopNavigation() {},
+    };
+    const route = renderToStaticMarkup(createElement(ChartView, {
+      ...props, routeProgress: 'Trip: waypoint 1 of 2', onEditActiveRoute() {},
+    }));
+    assert.match(route, /class="navigation-actions"><button[^>]*>Stop navigation<\/button><button[^>]*>Edit route<\/button>/);
+    const waypoint = renderToStaticMarkup(createElement(ChartView, props));
+    assert.match(waypoint, /Stop navigation/);
+    assert.doesNotMatch(waypoint, /Edit route/);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
   }
 });
 
@@ -99,9 +396,9 @@ test('zoom debug setting restores its saved value and reports invalid or unavail
   const previous = globalThis.localStorage;
   try {
     for (const [saved, checked] of [[null, true], ['true', true], ['false', false]]) {
-      globalThis.localStorage = { getItem: () => saved };
+      globalThis.localStorage = { getItem: (key) => key === 'seachart.showZoomPanel' ? saved : null };
       const markup = renderToStaticMarkup(createElement(App));
-      const input = markup.match(/<input type="checkbox"[^>]*\/>/)?.[0];
+      const input = markup.match(/<input type="checkbox"[^>]*\/>Debug panel/)?.[0];
       assert.ok(input);
       assert.equal(input.includes('checked=""'), checked);
     }
@@ -110,6 +407,27 @@ test('zoom debug setting restores its saved value and reports invalid or unavail
       const markup = renderToStaticMarkup(createElement(App));
       assert.match(markup, /Cannot restore zoom debug panel setting/);
       assert.match(markup, /checked=""/);
+    }
+  } finally {
+    globalThis.localStorage = previous;
+  }
+});
+
+test('GPS defaults on, restores its disabled setting and reports invalid or unavailable storage', () => {
+  const previous = globalThis.localStorage;
+  try {
+    for (const [saved, enabled] of [[null, true], ['true', true], ['false', false]]) {
+      globalThis.localStorage = { getItem: (key) => key === 'seachart.gpsEnabled' ? saved : null };
+      const markup = renderToStaticMarkup(createElement(App));
+      const input = markup.match(/<input type="checkbox"[^>]*\/>Enable GPS/)?.[0];
+      assert.ok(input);
+      assert.equal(input.includes('checked=""'), enabled);
+    }
+    for (const getItem of [() => 'invalid', () => { throw new Error('Storage unavailable'); }]) {
+      globalThis.localStorage = { getItem };
+      const markup = renderToStaticMarkup(createElement(App));
+      assert.match(markup, /Cannot restore GPS setting/);
+      assert.match(markup, /<input type="checkbox" checked=""\/>Enable GPS/);
     }
   } finally {
     globalThis.localStorage = previous;
@@ -904,6 +1222,22 @@ test('chart coordinates and named markers follow map transforms across the date 
     viewport.draw();
     assert.ok(operations.some((op) => op[0] === 'text' && op[1] === 'Updated name'));
     assert.ok(operations.some((op) => op[0] === 'transform' && Math.abs(op[5] - 320) < 1e-8));
+    viewport.setWaypoints([
+      { ...point, name: 'Updated name', number: 7 },
+      { ...point, longitude: -179.7, name: 'Other', number: 8 },
+    ]);
+    viewport.setRouteWaypoints([8, 7]);
+    operations.length = 0;
+    viewport.draw();
+    assert.deepEqual(operations.filter((op) => op[0] === 'text').map((op) => op[1]), ['2. Updated name', '1. Other']);
+    viewport.setRouteWaypoints([7, 8]);
+    operations.length = 0;
+    viewport.draw();
+    assert.deepEqual(operations.filter((op) => op[0] === 'text').map((op) => op[1]), ['1. Updated name', '2. Other']);
+    viewport.setRouteWaypoints([]);
+    operations.length = 0;
+    viewport.draw();
+    assert.deepEqual(operations.filter((op) => op[0] === 'text').map((op) => op[1]), ['Updated name', 'Other']);
     viewport.layers[0].chart = layer('NAD27').chart;
     assert.throws(() => viewport.waypointPositionAt(180, 150), /WGS84/);
     operations.length = 0;
@@ -1000,6 +1334,52 @@ test('chart and waypoint taps preserve drag, pinch, double-tap and cancelled ges
     viewport.onPointerUp(event('pointercancel'));
     await delay(400);
     assert.deepEqual(selected, [1]);
+    assert.equal(chartTaps.length, 1);
+
+    const moved = [];
+    const pans = [];
+    canvas.style = {};
+    viewport.onWaypointMove = (number, point) => moved.push({ number, point });
+    viewport.panBy = (x, y) => pans.push([x, y]);
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown'));
+    viewport.onPointerMove(event('pointermove', 175));
+    viewport.onPointerUp(event('pointerup', 175));
+    await delay(550);
+    assert.deepEqual(pans, [[25, 0]]);
+    assert.equal(moved.length, 0);
+    assert.equal(viewport.waypointDrag, undefined);
+
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown'));
+    await delay(550);
+    assert.equal(canvas.style.cursor, 'grabbing');
+    viewport.onPointerMove(event('pointermove', 180, 110));
+    assert.equal(viewport.waypoints[0], first);
+    assert.equal(pans.length, 1);
+    viewport.onPointerUp(event('pointerup', 180, 110));
+    assert.equal(moved.length, 1);
+    assert.equal(moved[0].number, 1);
+    assert.ok(Math.abs(moved[0].point.longitude - (-179.2)) < 1e-8);
+    assert.ok(moved[0].point.latitude < 0);
+    assert.equal(viewport.waypointDrag, undefined);
+    assert.equal(canvas.style.cursor, '');
+
+    viewport.onPointerDown(event('pointerdown'));
+    await delay(550);
+    viewport.onPointerMove(event('pointermove', 180, 110));
+    viewport.onPointerUp(event('pointercancel', 180, 110));
+    assert.equal(moved.length, 1);
+    assert.equal(viewport.waypointDrag, undefined);
+    assert.equal(viewport.waypoints[0], first);
+
+    viewport.onPointerDown(event('pointerdown'));
+    await delay(550);
+    viewport.onPointerDown(event('pointerdown', 180, 100, 2));
+    viewport.onPointerUp(event('pointerup'));
+    viewport.onPointerUp(event('pointerup', 180, 100, 2));
+    assert.equal(moved.length, 1);
+    assert.equal(viewport.waypointDrag, undefined);
     assert.equal(chartTaps.length, 1);
 
     viewport.cancelTap();

@@ -4,15 +4,18 @@ import { DownloadDialog } from './components/DownloadDialog';
 import { SideMenu } from './components/SideMenu';
 import { chartTitle, downloadChartFiles, loadChartFile, matchCatalogs, type ChartFile } from './chart/chartFile';
 import { isGeoreferenced, type LayerSpec } from './chart/ChartLayer';
-import { loadSavedLayers, saveLayers, loadZoomVisibility, saveZoomVisibility, loadWaypoints, saveWaypoints } from './chart/chartStorage';
+import { loadSavedLayers, saveLayers, loadZoomVisibility, saveZoomVisibility, loadWaypoints, loadRoutes, saveWaypointRoutes } from './chart/chartStorage';
 import { WAYPOINT_ARRIVAL_NM, type PositionMode } from './chart/position';
 import { DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './chart/zoomVisibility';
 import { ZoomVisibilityDialog } from './components/ZoomVisibilityDialog';
 import { WaypointsDialog } from './components/WaypointsDialog';
-import type { Waypoint, WaypointPosition, WaypointStore } from './chart/waypoints';
+import { putWaypoint, type Waypoint, type WaypointPosition, type WaypointStore } from './chart/waypoints';
+import { advanceRouteNavigation, putRoute, reconcileRouteNavigation, removeMissingRouteWaypoints, validateRouteWaypoints, type NavigationSelection, type Route, type RouteStore } from './chart/routes';
+import { RouteEditor, type RouteDraft } from './components/RouteEditor';
+import { TrackSettings } from './components/TrackSettings';
+import { useMovementTracks } from './components/useMovementTracks';
 
 let nextLayerId = 1;
-type NavigationSelection = { number: number };
 
 /**
  * Adds charts to the layer stack (bottom to top). .BSB catalogs are linked to their KAP panels.
@@ -54,6 +57,7 @@ function addCharts(layers: LayerSpec[], files: ChartFile[]): { layers: LayerSpec
 }
 
 export default function App() {
+  const movement = useMovementTracks();
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -63,7 +67,17 @@ export default function App() {
   const [storageReady, setStorageReady] = useState(false);
   const [storageAvailable, setStorageAvailable] = useState(false);
   const [storageError, setStorageError] = useState<string>();
-  const [positionMode, setPositionMode] = useState<PositionMode>('off');
+  const [gpsSetting, setGpsSetting] = useState<{ enabled: boolean; error?: string }>(() => {
+    try {
+      const saved = localStorage.getItem('seachart.gpsEnabled');
+      if (saved !== null && saved !== 'true' && saved !== 'false') throw new Error('Saved setting is invalid.');
+      return { enabled: saved !== 'false' };
+    } catch (e) {
+      return { enabled: true, error: `Cannot restore GPS setting: ${e instanceof Error ? e.message : String(e)}. GPS is enabled by default.` };
+    }
+  });
+  const [demoActive, setDemoActive] = useState(false);
+  const positionMode: PositionMode = demoActive ? 'demo' : gpsSetting.enabled ? 'device' : 'off';
   const [zoomVisibility, setZoomVisibility] = useState<ZoomVisibilitySettings>(DEFAULT_ZOOM_VISIBILITY);
   const [zoomSettingsReady, setZoomSettingsReady] = useState(false);
   const [zoomSettingsError, setZoomSettingsError] = useState<string>();
@@ -82,32 +96,41 @@ export default function App() {
   const [waypoints, setWaypoints] = useState<WaypointStore>({ nextNumber: 1, points: [] });
   const [waypointsReady, setWaypointsReady] = useState(false);
   const [waypointsError, setWaypointsError] = useState<string>();
+  const [routes, setRoutes] = useState<RouteStore>({ nextId: 1, routes: [] });
+  const [routeDraft, setRouteDraft] = useState<RouteDraft>();
+  const [routeEditorVisible, setRouteEditorVisible] = useState(true);
+  const [routeCompletion, setRouteCompletion] = useState<string>();
   const [navigationSelection, setNavigationSelection] = useState<NavigationSelection>();
   const [mapViewError, setMapViewError] = useState<string>();
-  const [waypointsDialog, setWaypointsDialog] = useState<{ position: WaypointPosition } | { point: Waypoint } | null>(null);
+  const [waypointsDialog, setWaypointsDialog] = useState<{ position: WaypointPosition; addToRoute?: boolean } | { point: Waypoint } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chartViewRef = useRef<ChartViewHandle>(null);
   /** Latest layer stack, for async handlers (downloads) that finish after other changes. */
   const layersRef = useRef(layers);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const waypointsRef = useRef(waypoints);
+  const routesRef = useRef(routes);
   const waypointWriting = useRef(false);
   const navigationRef = useRef<NavigationSelection>(undefined);
 
   const selectNavigation = (selection: NavigationSelection | undefined) => {
     navigationRef.current = selection;
     setNavigationSelection(selection);
+    if (selection) setRouteCompletion(undefined);
   };
 
   useEffect(() => {
     let cancelled = false;
-    void loadWaypoints().then((saved) => {
+    void Promise.all([loadWaypoints(), loadRoutes()]).then(([saved, savedRoutes]) => {
       if (cancelled) return;
+      validateRouteWaypoints(savedRoutes, saved.points);
       waypointsRef.current = saved;
+      routesRef.current = savedRoutes;
       setWaypoints(saved);
+      setRoutes(savedRoutes);
       setWaypointsReady(true);
     }).catch((e: unknown) => {
-      if (!cancelled) setWaypointsError(`Cannot restore waypoints: ${e instanceof Error ? e.message : String(e)}. Waypoint changes are disabled.`);
+      if (!cancelled) setWaypointsError(`Cannot restore waypoints and routes: ${e instanceof Error ? e.message : String(e)}. Waypoint and route changes are disabled.`);
     });
     return () => { cancelled = true; };
   }, []);
@@ -219,15 +242,32 @@ export default function App() {
     setWaypointsDialog({ point });
   };
 
-  const persistWaypoints = async (next: WaypointStore) => {
-    if (waypointWriting.current) throw new Error('Another waypoint change is still being saved.');
+  const persistWaypointRoutes = async (next: WaypointStore, nextRoutes: RouteStore) => {
+    if (!waypointsReady) throw new Error('Waypoint and route storage is unavailable or still loading.');
+    if (waypointWriting.current) throw new Error('Another waypoint or route change is still being saved.');
     waypointWriting.current = true;
     try {
-      await saveWaypoints(next);
+      await saveWaypointRoutes(next, nextRoutes);
+      const previousRoutes = routesRef.current;
       waypointsRef.current = next;
+      routesRef.current = nextRoutes;
       setWaypoints(next);
+      setRoutes(nextRoutes);
+      setRouteDraft((draft) => draft ? {
+        ...draft, waypointNumbers: draft.waypointNumbers.filter((number) => next.points.some((point) => point.number === number)),
+      } : undefined);
       const current = navigationRef.current;
-      if (current && !next.points.some((point) => point.number === current.number)) {
+      if (current?.kind === 'route') {
+        const previous = previousRoutes.routes.find((route) => route.id === current.routeId);
+        const updated = nextRoutes.routes.find((route) => route.id === current.routeId);
+        const reconciled = previous ? reconcileRouteNavigation(current, previous, updated) : undefined;
+        if (reconciled !== current) {
+          selectNavigation(reconciled);
+          setNotices((items) => [...items, reconciled
+            ? 'The current route waypoint was removed. Continuing to the next remaining waypoint.'
+            : 'Route navigation stopped: the route was deleted or there is no next waypoint.']);
+        }
+      } else if (current && !next.points.some((point) => point.number === current.number)) {
         selectNavigation(undefined);
         setNotices((current) => [...current, 'Navigation stopped: the target waypoint was deleted.']);
       }
@@ -236,8 +276,31 @@ export default function App() {
     }
   };
 
+  const persistWaypoints = (next: WaypointStore) =>
+    persistWaypointRoutes(next, removeMissingRouteWaypoints(routesRef.current, next.points));
+
+  const changeRouteDraft = (draft: RouteDraft | undefined) => {
+    if (waypointWriting.current) {
+      setNotices((current) => [...current, 'A waypoint or route change is still being saved. Please try again.']);
+      return;
+    }
+    setRouteDraft(draft);
+  };
+
+  const editRoute = (route: Route) => {
+    if (routeDraft && routeDraft.id !== route.id) {
+      setNotices((current) => [...current, 'Save or cancel the current route draft before editing another route.']);
+      return;
+    }
+    if (!routeDraft) changeRouteDraft({ ...route, waypointNumbers: [...route.waypointNumbers] });
+    setRouteEditorVisible(true);
+    setMenuOpen(false);
+  };
+
   const subtitle = layers.length === 1 ? chartTitle(layers[0].chart) : layers.length > 1 ? `${layers.length} charts` : '';
   const navigationTarget = waypoints.points.find((point) => point.number === navigationSelection?.number);
+  const activeRoute = navigationSelection?.kind === 'route'
+    ? routes.routes.find((route) => route.id === navigationSelection.routeId) : undefined;
 
   return (
     <div className="app">
@@ -250,25 +313,88 @@ export default function App() {
       </header>
 
       <main className="content">
+        {routeDraft && routeEditorVisible && (
+          <RouteEditor draft={routeDraft} waypoints={waypoints.points} onChange={changeRouteDraft}
+            onHide={() => setRouteEditorVisible(false)}
+            onCancel={() => changeRouteDraft(undefined)}
+            onSave={async (start = false) => {
+              if (start && routeDraft.waypointNumbers.length === 0) throw new Error('Add a waypoint to the route before starting.');
+              const routeId = routeDraft.id ?? routesRef.current.nextId;
+              const next = putRoute(routesRef.current, routeDraft, waypointsRef.current.points, routeDraft.id);
+              await persistWaypointRoutes(waypointsRef.current, next);
+              if (start) selectNavigation({ kind: 'route', routeId, number: routeDraft.waypointNumbers[0] });
+              setRouteDraft(undefined);
+            }} />
+        )}
+        <div className="map-content">
+        {routeDraft && !routeEditorVisible && (
+          <button type="button" autoFocus className="route-editor-toggle" onClick={() => setRouteEditorVisible(true)}>Show route editor</button>
+        )}
         {storageReady && zoomSettingsReady ? (
           <ChartView ref={chartViewRef} layers={layers} onLayersChange={updateLayers} onLayerError={handleLayerError}
-            positionMode={positionMode} onPositionModeChange={setPositionMode} zoomVisibility={zoomVisibility}
+            positionMode={positionMode} zoomVisibility={zoomVisibility}
             showZoomPanel={zoomPanel.show}
             onMapViewError={setMapViewError}
             navigationTarget={navigationTarget}
-            onStopNavigation={() => selectNavigation(undefined)}
-            onArrive={(point, accuracy) => {
-              if (navigationRef.current !== navigationSelection) return;
-              selectNavigation(undefined);
-              const warning = accuracy > WAYPOINT_ARRIVAL_NM * 1852
-                ? ` GPS accuracy ±${Math.ceil(accuracy)} m exceeds the arrival radius; arrival is uncertain.` : '';
-              setNotices((current) => [...current, `Reported arrival at waypoint ${point.number} (${point.name}). Navigation stopped.${warning}`]);
+            routeProgress={activeRoute && navigationSelection
+              ? `${activeRoute.name}: waypoint ${activeRoute.waypointNumbers.indexOf(navigationSelection.number) + 1} of ${activeRoute.waypointNumbers.length}` : undefined}
+            routeEditing={!!routeDraft}
+            tracks={movement.tracks}
+            movementRecording={movement.enabled}
+            onTrackPosition={movement.recordPosition}
+            onMoveWaypoint={async (number, position) => {
+              const current = waypointsRef.current;
+              const point = current.points.find((item) => item.number === number);
+              if (!point) throw new Error('This waypoint no longer exists.');
+              await persistWaypoints(putWaypoint(current, { ...point, ...position }, number));
             }}
-            waypoints={waypoints.points} onEditWaypoint={editWaypoint} onAddWaypoint={(position) => {
-              setWaypointsDialog({ position });
+            routeWaypointNumbers={routeDraft?.waypointNumbers ?? activeRoute?.waypointNumbers}
+            activeRouteWaypointNumbers={activeRoute?.waypointNumbers}
+            routesReady={waypointsReady}
+            onCreateRoute={() => {
+              changeRouteDraft({ name: `Route ${routesRef.current.nextId}`, waypointNumbers: [] });
+              setRouteEditorVisible(true);
+            }}
+            onStopNavigation={() => selectNavigation(undefined)}
+            onEditActiveRoute={activeRoute ? () => editRoute(activeRoute) : undefined}
+            onArrive={(point, fix) => {
+              if (navigationRef.current !== navigationSelection) return;
+              const current = navigationRef.current;
+              if (!current || current.number !== point.number) return;
+              const warning = fix.accuracy > WAYPOINT_ARRIVAL_NM * 1852
+                ? ` GPS accuracy ±${Math.ceil(fix.accuracy)} m exceeds the arrival radius; arrival is uncertain.` : '';
+              if (current.kind === 'route') {
+                const route = routesRef.current.routes.find((item) => item.id === current.routeId);
+                if (!route) return;
+                const next = advanceRouteNavigation(current, route, fix.timestamp);
+                if (next === current) return;
+                selectNavigation(next);
+                if (next) {
+                  setNotices((items) => [...items, `Reported arrival at waypoint ${point.number}. Continuing along ${route.name}.${warning}`]);
+                } else {
+                  setRouteCompletion(`Route completed: ${route.name}. Reported arrival at final waypoint ${point.number} (${point.name}).${warning}`);
+                }
+              } else {
+                selectNavigation(undefined);
+                setNotices((items) => [...items, `Reported arrival at waypoint ${point.number} (${point.name}). Navigation stopped.${warning}`]);
+              }
+            }}
+            waypoints={waypoints.points} onEditWaypoint={(number) => {
+              if (routeDraft) {
+                changeRouteDraft({ ...routeDraft, waypointNumbers: routeDraft.waypointNumbers.includes(number)
+                  ? routeDraft.waypointNumbers.filter((item) => item !== number) : [...routeDraft.waypointNumbers, number] });
+              } else editWaypoint(number);
+            }} onAddWaypoint={(position) => {
+              setWaypointsDialog({ position, addToRoute: !!routeDraft });
             }} />
         ) : (
           <div className="chart-view"><div className="chart-overlay">Restoring charts…</div></div>
+        )}
+        {routeCompletion && (
+          <div className="route-completion" role="status">
+            <p>{routeCompletion}</p>
+            <button type="button" onClick={() => setRouteCompletion(undefined)}>Dismiss route completion</button>
+          </div>
         )}
         {notices.length > 0 && (
           <div className="toast" role="alert" onClick={() => setNotices([])}>
@@ -277,19 +403,53 @@ export default function App() {
             ))}
           </div>
         )}
-        {(storageError || zoomSettingsError || waypointsError || mapViewError || zoomPanel.error) && (
+        {(storageError || zoomSettingsError || waypointsError || mapViewError || zoomPanel.error || gpsSetting.error || movement.error) && (
           <div className="storage-error" role="alert">
             {storageError && <div>{storageError}</div>}
             {zoomSettingsError && <div>{zoomSettingsError}</div>}
             {waypointsError && <div>{waypointsError}</div>}
             {mapViewError && <div>{mapViewError}</div>}
             {zoomPanel.error && <div>{zoomPanel.error}</div>}
+            {gpsSetting.error && <div>{gpsSetting.error}</div>}
+            {movement.error && <div>{movement.error}</div>}
           </div>
         )}
+        </div>
       </main>
 
       <SideMenu
         open={menuOpen}
+        gpsEnabled={gpsSetting.enabled}
+        gpsError={gpsSetting.error}
+        onGpsEnabledChange={(enabled) => {
+          try {
+            localStorage.setItem('seachart.gpsEnabled', String(enabled));
+            setGpsSetting({ enabled });
+          } catch (e) {
+            setGpsSetting((current) => ({ ...current, error: `Cannot save GPS setting: ${e instanceof Error ? e.message : String(e)}. The setting was not changed.` }));
+          }
+        }}
+        movementTrackSettings={<TrackSettings enabled={movement.enabled} ready={movement.ready}
+          count={movement.tracks.length} error={movement.error} onChange={movement.changeEnabled} onRemoveAll={movement.removeAll} />}
+        routesReady={waypointsReady}
+        routes={routes.routes}
+        activeRouteId={activeRoute?.id}
+        editingRoute={!!routeDraft}
+        onStartRoute={(route) => {
+          const current = routesRef.current.routes.find((item) => item.id === route.id);
+          const number = current?.waypointNumbers[0];
+          if (number === undefined) {
+            setNotices((items) => [...items, 'Add a waypoint to the route before starting.']);
+            return;
+          }
+          selectNavigation({ kind: 'route', routeId: route.id, number });
+          setMenuOpen(false);
+        }}
+        onEditRoute={editRoute}
+        onDeleteRoute={async (id) => {
+          const current = routesRef.current;
+          await persistWaypointRoutes(waypointsRef.current, { ...current, routes: current.routes.filter((route) => route.id !== id) });
+        }}
         showZoomPanel={zoomPanel.show}
         zoomPanelError={zoomPanel.error}
         onShowZoomPanelChange={(show) => {
@@ -310,7 +470,7 @@ export default function App() {
           return error;
         }}
         onNavigateWaypoint={(point) => {
-          selectNavigation({ number: point.number });
+          selectNavigation({ kind: 'waypoint', number: point.number });
           setMenuOpen(false);
         }}
         onEditWaypoint={(point) => editWaypoint(point.number)}
@@ -328,10 +488,10 @@ export default function App() {
         onSetChartEnabled={(id, enabled) => updateLayers(layersRef.current.map((layer) =>
           layer.id === id ? { ...layer, visible: enabled } : layer))}
         onRemoveCharts={(ids) => updateLayers(layersRef.current.filter((layer) => !ids.includes(layer.id)))}
-        demoActive={positionMode === 'demo'}
+        demoActive={demoActive}
         onToggleDemo={() => {
           setMenuOpen(false);
-          setPositionMode((mode) => mode === 'demo' ? 'off' : 'demo');
+          setDemoActive((active) => !active);
         }}
         onClose={() => setMenuOpen(false)}
         onDownload={() => {
@@ -353,9 +513,16 @@ export default function App() {
           initialPosition={'position' in waypointsDialog ? waypointsDialog.position : undefined}
           initialWaypoint={'point' in waypointsDialog ? waypointsDialog.point : undefined}
           saveAvailable={waypointsReady}
-          onNavigate={(number) => selectNavigation({ number })}
+          addToRoute={'addToRoute' in waypointsDialog && waypointsDialog.addToRoute}
+          onNavigate={(number) => selectNavigation({ kind: 'waypoint', number })}
           onClose={() => setWaypointsDialog(null)}
-          onSave={persistWaypoints} />
+          onSave={async (next) => {
+            const added = next.points.filter((point) => !waypointsRef.current.points.some((item) => item.number === point.number));
+            await persistWaypoints(next);
+            if ('addToRoute' in waypointsDialog && waypointsDialog.addToRoute) {
+              setRouteDraft((draft) => draft ? { ...draft, waypointNumbers: [...draft.waypointNumbers, ...added.map((point) => point.number)] } : draft);
+            }
+          }} />
       )}
       {zoomSettingsOpen && (
         <ZoomVisibilityDialog

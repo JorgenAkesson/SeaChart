@@ -1,6 +1,8 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { formatLatLon } from "../chart/georef";
 import type { Waypoint } from "../chart/waypoints";
+import type { Route } from "../chart/routes";
+import { RoutesSettings } from "./RoutesSettings";
 
 interface SideMenuProps {
   open: boolean;
@@ -9,6 +11,9 @@ interface SideMenuProps {
   onOpenLocal: () => void;
   demoActive: boolean;
   onToggleDemo: () => void;
+  gpsEnabled: boolean;
+  gpsError?: string;
+  onGpsEnabledChange: (enabled: boolean) => void;
   charts: {
     id: string;
     title: string;
@@ -17,6 +22,14 @@ interface SideMenuProps {
   onRemoveCharts: (ids: string[]) => void;
   onSetChartEnabled: (id: string, enabled: boolean) => void;
   onZoomSettings: () => void;
+  routesReady: boolean;
+  movementTrackSettings: ReactNode;
+  routes: Route[];
+  activeRouteId?: number;
+  editingRoute: boolean;
+  onStartRoute: (route: Route) => void;
+  onEditRoute: (route: Route) => void;
+  onDeleteRoute: (id: number) => Promise<void>;
   showZoomPanel: boolean;
   zoomPanelError?: string;
   onShowZoomPanelChange: (show: boolean) => void;
@@ -36,10 +49,21 @@ export function SideMenu({
   onOpenLocal,
   demoActive,
   onToggleDemo,
+  gpsEnabled,
+  gpsError,
+  onGpsEnabledChange,
   charts,
   onRemoveCharts,
   onSetChartEnabled,
   onZoomSettings,
+  routesReady,
+  movementTrackSettings,
+  routes,
+  activeRouteId,
+  editingRoute,
+  onStartRoute,
+  onEditRoute,
+  onDeleteRoute,
   showZoomPanel,
   zoomPanelError,
   onShowZoomPanelChange,
@@ -108,16 +132,23 @@ export function SideMenu({
       <div className={`scrim ${open ? "visible" : ""}`} onClick={onClose} />
       <nav className={`side-menu ${open ? "open" : ""}`} aria-hidden={!open}>
         <div className="side-menu-header">SeaChart</div>
-        <button className="menu-item" onClick={onDownload}>
-          <span className="menu-icon">⬇</span> Download sea chart…
-        </button>
-        <button className="menu-item" onClick={onOpenLocal}>
-          <span className="menu-icon">📂</span> Open chart files…
-        </button>
         <button className="menu-item" onClick={onToggleDemo}>
           <span className="menu-icon">⌖</span>{" "}
           {demoActive ? "Stop demo GPS" : "Start demo GPS (Varberg)"}
         </button>
+        <label className="menu-item menu-debug-toggle">
+          <input
+            type="checkbox"
+            checked={gpsEnabled}
+            onChange={(event) => onGpsEnabledChange(event.target.checked)}
+          />
+          Enable GPS
+        </label>
+        {gpsError && (
+          <p className="menu-setting-error" role="alert">
+            {gpsError}
+          </p>
+        )}
         <button className="menu-item" onClick={onZoomSettings}>
           <span className="menu-icon" aria-hidden="true">
             ≣
@@ -130,11 +161,20 @@ export function SideMenu({
             checked={showZoomPanel}
             onChange={(event) => onShowZoomPanelChange(event.target.checked)}
           />
-          Show zoom debug panel
+          Debug panel
         </label>
         {zoomPanelError && (
-          <p className="menu-setting-error" role="alert">{zoomPanelError}</p>
+          <p className="menu-setting-error" role="alert">
+            {zoomPanelError}
+          </p>
         )}
+        <button className="menu-item" onClick={onOpenLocal}>
+          <span className="menu-icon">📂</span> Open chart files…
+        </button>{" "}
+        <button className="menu-item" onClick={onDownload}>
+          <span className="menu-icon">⬇</span> Download sea chart…
+        </button>
+        {movementTrackSettings}
         {waypointsReady && (
           <details className="menu-chart-list">
             <summary>Waypoints ({waypoints.length})</summary>
@@ -269,6 +309,20 @@ export function SideMenu({
             ))}
           </details>
         )}
+        {routesReady && (
+          <details className="menu-chart-list">
+            <summary>Routes ({routes.length})</summary>
+            <RoutesSettings
+              routes={routes}
+              waypoints={waypoints}
+              activeRouteId={activeRouteId}
+              editingRoute={editingRoute}
+              onStart={onStartRoute}
+              onEdit={onEditRoute}
+              onDelete={onDeleteRoute}
+            />
+          </details>
+        )}
         {charts.length > 0 && (
           <details className="menu-chart-list">
             <summary>Charts ({charts.length})</summary>
@@ -356,10 +410,17 @@ export function SideMenu({
                   role="switch"
                   aria-label={`Chart ${chart.title} enabled`}
                   aria-checked={chart.visible}
-                  title={chart.visible ? "Enabled — click to disable" : "Disabled — click to enable"}
+                  title={
+                    chart.visible
+                      ? "Enabled — click to disable"
+                      : "Disabled — click to enable"
+                  }
                   onClick={() => onSetChartEnabled(chart.id, !chart.visible)}
                 >
-                  <span className="chart-visibility-switch" aria-hidden="true" />
+                  <span
+                    className="chart-visibility-switch"
+                    aria-hidden="true"
+                  />
                 </button>
                 <button
                   className="menu-item"

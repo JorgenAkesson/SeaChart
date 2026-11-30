@@ -30,6 +30,7 @@ import {
   type ZoomVisibilitySettings,
 } from "../chart/zoomVisibility";
 import type { Waypoint, WaypointPosition } from "../chart/waypoints";
+import type { MovementTrack, TrackSource } from "../chart/tracks";
 import {
   loadMapView,
   saveMapView,
@@ -43,16 +44,26 @@ interface ChartViewProps {
   onLayersChange: (layers: LayerSpec[]) => void;
   onLayerError: (id: string, message: string) => void;
   positionMode: PositionMode;
-  onPositionModeChange: (mode: PositionMode) => void;
   zoomVisibility: ZoomVisibilitySettings;
   showZoomPanel: boolean;
   waypoints: Waypoint[];
   onAddWaypoint: (position: WaypointPosition) => void;
   onEditWaypoint: (number: number) => void;
+  onMoveWaypoint: (number: number, position: WaypointPosition) => Promise<void>;
+  tracks: MovementTrack[];
+  movementRecording: boolean;
+  onTrackPosition: (position: ChartPosition | undefined, source: TrackSource | undefined) => void;
   onMapViewError: (message: string | undefined) => void;
   navigationTarget?: Waypoint;
+  routeProgress?: string;
+  routeEditing: boolean;
+  routeWaypointNumbers?: number[];
+  activeRouteWaypointNumbers?: number[];
+  routesReady: boolean;
+  onCreateRoute: () => void;
   onStopNavigation: () => void;
-  onArrive: (point: Waypoint, accuracy: number) => void;
+  onEditActiveRoute?: () => void;
+  onArrive: (point: Waypoint, fix: ChartPosition) => void;
 }
 
 export interface ChartViewHandle {
@@ -70,15 +81,25 @@ export function ChartView({
   onLayersChange,
   onLayerError,
   positionMode,
-  onPositionModeChange,
   zoomVisibility,
   showZoomPanel,
   waypoints,
   onAddWaypoint,
   onEditWaypoint,
+  onMoveWaypoint,
+  tracks,
+  movementRecording,
+  onTrackPosition,
   onMapViewError,
   navigationTarget,
+  routeProgress,
+  routeEditing,
+  routeWaypointNumbers,
+  activeRouteWaypointNumbers,
+  routesReady,
+  onCreateRoute,
   onStopNavigation,
+  onEditActiveRoute,
   onArrive,
 }: ChartViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -90,6 +111,7 @@ export function ChartView({
   const errorRef = useRef(onLayerError);
   const mapViewErrorRef = useRef(onMapViewError);
   const waypointTapRef = useRef(onEditWaypoint);
+  const waypointMoveRef = useRef(onMoveWaypoint);
   const initialMapView = useRef<SavedMapView | undefined>(undefined);
   const chartMenuRef = useRef<HTMLDivElement>(null);
 
@@ -156,6 +178,10 @@ export function ChartView({
       : undefined;
 
   useEffect(() => {
+    onTrackPosition(currentFix, currentFix && positionMode !== "off" ? positionMode : undefined);
+  }, [currentFix, positionMode, movementRecording, onTrackPosition]);
+
+  useEffect(() => {
     if (devicePosition === lastGpsUpdateRef.current) return;
     lastGpsUpdateRef.current = devicePosition;
     if (
@@ -186,6 +212,10 @@ export function ChartView({
   useEffect(() => {
     waypointTapRef.current = onEditWaypoint;
   }, [onEditWaypoint]);
+
+  useEffect(() => {
+    waypointMoveRef.current = onMoveWaypoint;
+  }, [onMoveWaypoint]);
 
   useEffect(() => {
     try {
@@ -246,9 +276,17 @@ export function ChartView({
     viewport.onLayerReady = (id, ms) => setDecoded((d) => ({ ...d, [id]: ms }));
     viewport.onLayerError = (id, message) => errorRef.current(id, message);
     viewport.onWaypointTap = (number) => {
+      setChartMenu(undefined);
       setDistanceTarget(undefined);
       waypointTapRef.current(number);
     };
+    viewport.onWaypointMove = (number, point) => {
+      setChartMenu(undefined);
+      void waypointMoveRef.current(number, point).catch((e: unknown) => {
+        setWaypointError(`Cannot move waypoint: ${e instanceof Error ? e.message : String(e)} The previous position was kept.`);
+      });
+    };
+    viewport.onWaypointMoveError = setWaypointError;
     viewport.onChartTap = (clientX, clientY) => {
       setDistanceTarget(undefined);
       try {
@@ -258,7 +296,7 @@ export function ChartView({
         setChartMenu({
           point,
           x: Math.max(8, Math.min(clientX - rect.left, rect.width - 198)),
-          y: Math.max(8, Math.min(clientY - rect.top, rect.height - 108)),
+          y: Math.max(8, Math.min(clientY - rect.top, rect.height - 148)),
         });
       } catch (e) {
         setWaypointError(e instanceof Error ? e.message : String(e));
@@ -300,6 +338,18 @@ export function ChartView({
   }, [waypoints]);
 
   useEffect(() => {
+    viewportRef.current?.setTracks(tracks);
+  }, [tracks]);
+
+  useEffect(() => {
+    viewportRef.current?.setRouteWaypoints(routeWaypointNumbers ?? []);
+  }, [routeWaypointNumbers]);
+
+  useEffect(() => {
+    viewportRef.current?.setRoutePath(activeRouteWaypointNumbers ?? []);
+  }, [activeRouteWaypointNumbers]);
+
+  useEffect(() => {
     viewportRef.current?.setNavigationTarget(navigationTarget);
   }, [navigationTarget]);
 
@@ -337,7 +387,7 @@ export function ChartView({
       currentFix &&
       navigation.distanceNm <= WAYPOINT_ARRIVAL_NM
     ) {
-      onArrive(navigationTarget, currentFix.accuracy);
+      onArrive(navigationTarget, currentFix);
     }
   }, [navigationTarget, navigation, currentFix, onArrive]);
 
@@ -397,7 +447,7 @@ export function ChartView({
               setChartMenu(undefined);
             }}
           >
-            Set waypoint
+            {routeEditing ? "New waypoint for route" : "Set waypoint"}
           </button>
           <button
             type="button"
@@ -408,6 +458,12 @@ export function ChartView({
           >
             Distance to here
           </button>
+          {!routeEditing && (
+            <button type="button" disabled={!routesReady} onClick={() => {
+              onCreateRoute();
+              setChartMenu(undefined);
+            }}>Create route</button>
+          )}
         </div>
       )}
 
@@ -522,74 +578,20 @@ export function ChartView({
           </div>
         </>
       )}
-      {(layers.length > 0 || tracking) && (
+      {layers.length > 0 && tracking && (
         <div className="chart-controls">
           <button
-            aria-label={
-              positionMode === "demo"
-                ? "Stop demo GPS"
-                : tracking
-                  ? "Stop location tracking"
-                  : "Start location tracking"
+            aria-label="Center on my position"
+            disabled={
+              !positionInBounds ||
+              !!chartError ||
+              !position ||
+              !validPosition(position)
             }
-            aria-pressed={tracking}
-            className={tracking ? "active" : ""}
-            onClick={() => onPositionModeChange(tracking ? "off" : "device")}
+            onClick={() => viewportRef.current?.centerPosition()}
           >
-            ⌖
+            ◎
           </button>
-          {tracking && layers.length > 0 && (
-            <button
-              aria-label="Center on my position"
-              disabled={
-                !positionInBounds ||
-                !!chartError ||
-                !position ||
-                !validPosition(position)
-              }
-              onClick={() => viewportRef.current?.centerPosition()}
-            >
-              ◎
-            </button>
-          )}
-          {layers.length > 0 && (
-            <>
-              <button
-                aria-label="Zoom in"
-                onClick={() => viewportRef.current?.zoomCenter(1.5)}
-              >
-                +
-              </button>
-              <button
-                aria-label="Zoom out"
-                onClick={() => viewportRef.current?.zoomCenter(1 / 1.5)}
-              >
-                −
-              </button>
-              <button
-                aria-label="Fit charts to view"
-                onClick={() => viewportRef.current?.fit()}
-              >
-                ⤢
-              </button>
-              <button
-                aria-label="Chart layers"
-                className={panel.kind !== "none" ? "active" : ""}
-                onClick={() =>
-                  setPanel(
-                    panel.kind === "none"
-                      ? { kind: "layers" }
-                      : { kind: "none" },
-                  )
-                }
-              >
-                ≣
-                {layers.length > 1 && (
-                  <span className="badge">{layers.length}</span>
-                )}
-              </button>
-            </>
-          )}
         </div>
       )}
 
@@ -605,6 +607,7 @@ export function ChartView({
                 Navigation active: #{navigationTarget.number}{" "}
                 {navigationTarget.name}
               </strong>
+              {routeProgress && <div>{routeProgress}</div>}
               {navigation && currentFix ? (
                 <>
                   <div>{formatNavigation(navigation)}</div>
@@ -618,7 +621,7 @@ export function ChartView({
               ) : (
                 <div>
                   {!tracking
-                    ? "Start location tracking or demo GPS to get a position."
+                    ? "Enable GPS in Settings or start demo GPS to get a position."
                     : !foreground
                       ? "Waiting for the app to return to the foreground."
                       : (chartError ??
@@ -626,9 +629,14 @@ export function ChartView({
                         "Waiting for a current position…")}
                 </div>
               )}
-              <button type="button" onClick={onStopNavigation}>
-                Stop navigation
-              </button>
+              <div className="navigation-actions">
+                <button type="button" onClick={onStopNavigation}>
+                  Stop navigation
+                </button>
+                {onEditActiveRoute && (
+                  <button type="button" onClick={onEditActiveRoute}>Edit route</button>
+                )}
+              </div>
             </div>
           )}
           {distanceTarget && (
@@ -638,7 +646,7 @@ export function ChartView({
                 {distance
                   ? `${distance.distanceNm.toFixed(3)} NM`
                   : !tracking
-                    ? "Start location tracking or demo GPS to get a position."
+                    ? "Enable GPS in Settings or start demo GPS to get a position."
                     : !foreground
                       ? "Waiting for the app to return to the foreground."
                       : (chartError ??

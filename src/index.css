@@ -76,6 +76,14 @@ button {
   flex: 1;
   position: relative;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.map-content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
 }
 
 .storage-error {
@@ -370,7 +378,7 @@ button {
 .chart-controls {
   position: absolute;
   right: 16px;
-  bottom: calc(16px + env(safe-area-inset-bottom));
+  top: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -429,6 +437,12 @@ button {
 
 .distance-status {
   color: #006f76;
+}
+
+.navigation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .navigation-status button,
@@ -536,7 +550,7 @@ button {
 
 .chart-status,
 .chart-scale-container {
-  background: rgba(255, 255, 255, 0.9);
+  background: transparent;
   border-radius: 8px;
   padding: 6px 12px;
   color: var(--navy);
@@ -552,6 +566,42 @@ button {
   .chart-zoom {
     bottom: calc(100px + env(safe-area-inset-bottom));
   }
+}
+
+.platform-android {
+  --chart-bottom-bar-height: 76px;
+}
+
+.platform-android .chart-bottom-status {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--chart-bottom-bar-height) + env(safe-area-inset-bottom));
+  padding: 8px max(12px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  align-content: center;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  background: transparent;
+}
+
+.platform-android .chart-status,
+.platform-android .chart-scale-container {
+  padding: 0;
+  background: transparent;
+}
+
+.platform-android .chart-status {
+  font-size: 14px;
+}
+
+.platform-android .chart-controls {
+  max-height: calc(100% - var(--chart-bottom-bar-height) - 32px - env(safe-area-inset-bottom));
+}
+
+.platform-android .chart-zoom,
+.platform-android .toast {
+  bottom: calc(var(--chart-bottom-bar-height) + 16px + env(safe-area-inset-bottom));
 }
 
 .crosshair {
@@ -933,4 +983,134 @@ button {
 
 .dialog-actions button:disabled {
   opacity: 0.5;
+}
+
+.route-editor {
+  position: fixed;
+  z-index: 5;
+  width: min(560px, calc(100vw - 24px));
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.3);
+  overflow: auto;
+}
+
+.route-editor-handle {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+  background: #fff;
+}
+
+.route-editor-handle span {
+  font-size: 12px;
+}
+
+.route-editor-toggle {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--navy);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--navy);
+}
+
+.route-editor form,
+.route-editor label {
+  display: grid;
+  gap: 8px;
+}
+
+.route-editor h2,
+.route-editor p,
+.route-setting h3 {
+  margin: 0;
+}
+
+.route-editor h2 {
+  font-size: 18px;
+}
+
+.route-editor input {
+  padding: 8px;
+  border: 1px solid #9ab;
+  border-radius: 6px;
+  font: inherit;
+}
+
+.route-points {
+  margin: 0;
+  padding-left: 28px;
+}
+
+.route-points li {
+  padding: 4px 0;
+}
+
+.route-points span {
+  overflow-wrap: anywhere;
+}
+
+.route-points button {
+  min-height: 44px;
+  margin-left: 6px;
+}
+
+.routes-settings {
+  padding: 0 20px 16px;
+  font-size: 14px;
+}
+
+.track-settings {
+  padding: 0 20px 16px;
+  font-size: 14px;
+}
+
+.track-settings .dialog-actions {
+  flex-wrap: wrap;
+}
+
+.track-settings .dialog-actions button {
+  min-height: 44px;
+}
+
+.route-setting {
+  padding: 12px 0;
+  border-top: 1px solid #e3eaf0;
+  overflow-wrap: anywhere;
+}
+
+.routes-settings .dialog-actions,
+.route-editor .dialog-actions {
+  flex-wrap: wrap;
+}
+
+.routes-settings .dialog-actions button {
+  min-height: 44px;
+}
+
+.route-completion {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 80px;
+  z-index: 4;
+  padding: 12px;
+  border: 2px solid #006f76;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--navy);
+}
+
+.route-completion button {
+  min-height: 44px;
 }

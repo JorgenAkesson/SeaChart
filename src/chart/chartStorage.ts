@@ -1,6 +1,8 @@
 import type { LayerSpec } from './ChartLayer';
 import { DEFAULT_ZOOM_VISIBILITY, isZoomVisibilitySettings, migrateLegacyZoomVisibility, type ZoomVisibilitySettings } from './zoomVisibility';
 import { isWaypointStore, type WaypointStore } from './waypoints';
+import { isRouteStore, validateRouteWaypoints, type RouteStore } from './routes';
+import { isTrackPoint, restoreTracks, type MovementTrack, type TrackPoint } from './tracks';
 
 const databaseName = 'seachart';
 const storeName = 'session';
@@ -9,10 +11,13 @@ const zoomSettingsKey = 'zoomVisibility';
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 1);
+    const request = indexedDB.open(databaseName, 2);
     let blocked = false;
     request.onupgradeneeded = () => {
-      request.result.createObjectStore(storeName);
+      if (!request.result.objectStoreNames.contains(storeName)) request.result.createObjectStore(storeName);
+      if (!request.result.objectStoreNames.contains('trackPoints')) {
+        request.result.createObjectStore('trackPoints', { keyPath: ['trackId', 'timestamp'] });
+      }
     };
     request.onblocked = () => {
       blocked = true;
@@ -20,10 +25,81 @@ function openDatabase(): Promise<IDBDatabase> {
     };
     request.onerror = () => reject(request.error ?? new Error('Cannot open chart storage.'));
     request.onsuccess = () => {
+      request.result.onversionchange = () => request.result.close();
       if (blocked) request.result.close();
       else resolve(request.result);
     };
   });
+}
+
+export async function loadMovementTracks(): Promise<MovementTrack[]> {
+  const db = await openDatabase();
+  try {
+    const points = await new Promise<unknown[]>((resolve, reject) => {
+      const transaction = db.transaction('trackPoints', 'readonly');
+      const request = transaction.objectStore('trackPoints').getAll();
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot read movement tracks.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot read movement tracks.'));
+    });
+    return restoreTracks(points);
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveTrackPoint(point: TrackPoint): Promise<void> {
+  if (!isTrackPoint(point)) throw new Error('Movement track point is invalid.');
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction('trackPoints', 'readwrite');
+      transaction.objectStore('trackPoints').add(point);
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot save movement track point.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot save movement track point.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function removeMovementTracks(): Promise<void> {
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction('trackPoints', 'readwrite');
+      transaction.objectStore('trackPoints').clear();
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot remove movement tracks.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot remove movement tracks.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadMovementRecording(): Promise<boolean> {
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(storeName, 'readonly');
+      const request = transaction.objectStore(storeName).get('movementRecording');
+      transaction.oncomplete = () => {
+        if (request.result === undefined) resolve(false);
+        else if (typeof request.result === 'boolean') resolve(request.result);
+        else reject(new Error('Saved movement recording setting is invalid.'));
+      };
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot read movement recording setting.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot read movement recording setting.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveMovementRecording(enabled: boolean): Promise<void> {
+  await saveSessionValue('movementRecording', enabled);
 }
 
 export async function loadSavedLayers(): Promise<LayerSpec[]> {
@@ -111,6 +187,45 @@ export async function loadWaypoints(): Promise<WaypointStore> {
 export async function saveWaypoints(store: WaypointStore): Promise<void> {
   if (!isWaypointStore(store)) throw new Error('Waypoint data is invalid.');
   await saveSessionValue('waypoints', store);
+}
+
+export async function loadRoutes(): Promise<RouteStore> {
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(storeName, 'readonly');
+      const request = transaction.objectStore(storeName).get('routes');
+      transaction.oncomplete = () => {
+        const value: unknown = request.result;
+        if (value === undefined) resolve({ nextId: 1, routes: [] });
+        else if (isRouteStore(value)) resolve(value);
+        else reject(new Error('Saved route data is invalid.'));
+      };
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot read saved routes.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot read saved routes.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveWaypointRoutes(waypoints: WaypointStore, routes: RouteStore): Promise<void> {
+  if (!isWaypointStore(waypoints) || !isRouteStore(routes)) throw new Error('Waypoint or route data is invalid.');
+  validateRouteWaypoints(routes, waypoints.points);
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(storeName, 'readwrite');
+      const store = transaction.objectStore(storeName);
+      store.put(waypoints, 'waypoints');
+      store.put(routes, 'routes');
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot save waypoints and routes.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot save waypoints and routes.'));
+    });
+  } finally {
+    db.close();
+  }
 }
 
 async function saveSessionValue(key: string, value: unknown): Promise<void> {

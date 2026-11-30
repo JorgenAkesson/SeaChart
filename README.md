@@ -13,7 +13,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     the simulated boat steers toward it with slight course variations. On arrival or when navigation
     stops, it continues sailing from its current position. The demo is clearly marked,
     does not use GPS permission, replaces device tracking while active, and is not saved across
-    app restarts. Stop it and start location tracking again to use the device's actual position.
+    app restarts. Stopping it resumes device tracking if **Enable GPS** is on in Settings.
     The route is illustrative only, not a navigable route.
   - **Waypoints** – expand the menu section to view saved waypoints, edit their names and
     latitude/longitude in decimal degrees, or delete them. Search by name or number, select
@@ -63,12 +63,67 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     zoom level while these rules are enabled.
     Manually hidden charts stay hidden.
   - **Show zoom debug panel** – show or hide the zoom slider and its Zoom and Vertical readouts.
-    The setting is saved between app restarts and is enabled by default. The other zoom controls
-    and the distance scale remain available. A dot beside the Vertical readout briefly flashes
+    The setting is saved between app restarts and is enabled by default. Pinch, mouse-wheel,
+    and double-tap zoom and the distance scale remain available. A dot beside the Vertical readout briefly flashes
     green for each valid device GPS position update; simulated demo updates do not flash it.
     While device tracking is active, the panel also shows the requested interval, last raw
     callback time and result, callback gap, and fix age when received. These diagnostics stay
     on the device and reset when tracking stops.
+  - **Routes** – expand this section in the side menu, alongside Waypoints and Charts,
+    to view saved routes and **Start**, **Edit**, or **Delete** them.
+    To create one, tap a georeferenced WGS84 chart and choose **Create route** below
+    **Distance to here**. Creating or editing opens a floating, movable editor that leaves
+    the map interactive. Drag its title bar (or focus it and use the arrow keys) to move it
+    out of the way. You can also use **Hide editor** and **Show route editor** without losing
+    draft changes.
+    Tap waypoint markers in sailing order; selected markers are highlighted
+    and numbered. Tap again to remove a selection, or use **Up**, **Down**, and **Remove** in
+    the route editor. Tap the map and choose **New waypoint for route**, then **Save and add to
+    route** to create and include a waypoint. Name and save the route; Cancel discards route edits
+    but keeps any newly saved waypoints.
+    Routes reference shared waypoints: deleting a route or removing one of its members never
+    deletes the waypoint itself. Deleting a waypoint removes it from every route in the same
+    storage transaction. Empty routes remain editable, but Start is disabled.
+    Start selects the first waypoint and replaces any current navigation. Device GPS is enabled
+    by default; if disabled, enable it in Settings or start demo GPS. The status shows the route name and waypoint progress.
+    A thin line joins all waypoints in the active route in sailing order, including completed
+    legs. It updates when route or waypoint changes are saved and disappears when route
+    navigation ends; the existing current-target navigation line remains separate.
+    During route navigation, **Edit route** beside **Stop navigation** opens that route's
+    floating editor without stopping navigation. Reopening it keeps any unsaved changes;
+    a draft for another route must be saved or cancelled first.
+    **Start route** in the editor saves the draft and starts navigation at its first waypoint.
+    It is disabled until the route has a name and at least one waypoint. A failed save keeps the
+    editor open without starting navigation; **Save route** still saves without starting over.
+    Reported arrival within the existing 0.005 NM (9.26 m) radius selects the next waypoint,
+    at most once per fresh fix. Reaching the final waypoint stops navigation and displays a
+    persistent completion message until dismissed. GPS uncertainty can cause incorrect or missed
+    arrivals; the existing accuracy warning still applies.
+    Edits to an active route keep its current target if it remains included. Removing or deleting
+    that target selects the next surviving waypoint from the previous order; if none remains,
+    navigation stops without claiming completion. Deleting the active route also stops navigation.
+    Saved routes survive restarts; active navigation does not. Storage failures are reported without
+    applying unsaved changes. Routes do not check obstacles, chart errors, or safe passage and must
+    not be used for navigation.
+  - **Movement tracks** – enable **Record movement on map**, directly below **Show zoom debug panel**,
+    to save device GPS and demo
+    movement while the app is open and visible, with a compatible WGS84 chart shown.
+    Device GPS is enabled by default; enable it in Settings if disabled, or start demo GPS.
+    Recording is off by default; the setting is saved
+    between restarts. Device tracks are solid blue and demo tracks are dashed orange.
+    Saved tracks stay visible when recording is off and survive app restarts until you use
+    **Remove all tracks** and confirm. Removal does not delete waypoints or routes; if recording
+    is enabled, the next position begins a new track. GPS/demo changes, tracking restarts,
+    foreground interruptions, and gaps longer than 30 seconds start separate paths rather
+    than drawing lines across missing movement. Duplicate or older fixes are not appended.
+    A storage failure stops recording with an explicit error and preserves previously saved
+    points; turn recording off and on to retry. Clearing browser/app data or uninstalling the
+    app also removes its locally saved data. Tracks do not establish safe passage.
+  - **Move waypoints** – press and hold a marker for half a second, then drag it and release.
+    The marker previews the move without panning the chart. Release saves the new coordinates
+    automatically, including for every route that shares that waypoint; its name and number
+    stay unchanged. A cancelled gesture or failed save keeps the old position and save failures
+    are shown on the map. A normal drag still pans; quick taps and pinch zoom remain available.
   - **Charts** – expand the collapsed list in the menu to remove individual charts by name.
     The on/off switch shows each chart's enabled state; click to toggle it. Disabled charts stay loaded but are
     never shown, regardless of zoom. This choice is saved and matches the chart-list visibility checkbox.
@@ -86,25 +141,31 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     The map centre and zoom are also restored, rather than fitting the charts on every launch.
     The view is saved while navigating and when backgrounding/closing the app. A changed
     screen size keeps the same centre and chart magnification, showing more or less area.
-    New charts and the Fit button still adjust the view normally. With no saved view (or an
+    New charts still adjust the view normally. With no saved view (or an
     incompatible view), charts are fitted. View-storage failures are reported.
   - New charts are stacked by scale (most detailed on top), and the view zooms to them.
-  - **≣** button opens the chart list: show/hide, move up/down, zoom to chart (◎), chart info (i), close (✕).
+  - Manage charts through **Charts** in Settings; there is no Charts button on the map.
   - Decoding runs in a Web Worker (a 12000×9000 chart decodes in well under a second).
   - Tiled rendering with pre-computed overview levels, so even large charts pan and zoom smoothly.
     Charts that aren't north-up (rotated `REF` points) are drawn rotated.
-  - Pinch / drag (touch), mouse wheel / drag (desktop), double-tap to zoom in, plus **+ − ⤢** buttons
-    (⤢ fits all visible charts).
+  - Pinch / drag (touch), mouse wheel / drag (desktop), and double-tap to zoom in.
+    The map has no zoom-in, zoom-out, or fit-all buttons.
   - A zoom slider and numeric multiplier stay synchronized with all zoom controls.
     A distance scale bar at the bottom beside the view-centre position shows nautical miles (1 NM = 1852 m), adjusted
     for zoom and Mercator latitude at the map centre. It updates on pan and resize too.
+    The position and scale backgrounds are fully transparent, leaving the chart visible behind them.
+    On Android, the scale and view-centre coordinates share a full-width bottom bar above
+    the system navigation area, with the map buttons and debug panel positioned above it.
     The scale is approximate and requires all visible charts to be georeferenced.
     The current **Vertical … NM** span is also displayed; this span controls chart filtering.
     1× is the scale that fits the bounds of all loaded charts to the current screen.
     Automatic visibility does not change those bounds or remove charts from the saved session.
     The chart list marks charts hidden by zoom; its checkboxes retain manual visibility choices.
   - Crosshair with the **lat/lon of the view centre**.
-  - **⌖** starts or stops foreground device location tracking after permission is granted; **◎**
+  - **Enable GPS** in Settings is on by default and saved between restarts. Device tracking
+    starts automatically when a compatible visible chart is available and permission is granted.
+    Disable the setting to stop device tracking. Demo GPS temporarily replaces device GPS;
+    stopping demo restores the configured GPS setting. There is no GPS start/stop button on the map. **◎** at the top-right
     centers the chart on a current position within the visible charts' bounds. A simple boat
     marks the position (blue for device GPS, orange and labeled DEMO for simulation); its centre
     identifies the position. The coordinates and reported accuracy update without automatically
