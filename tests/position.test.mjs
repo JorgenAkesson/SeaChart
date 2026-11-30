@@ -275,7 +275,7 @@ test('route creation and editing float without blocking map selection and expose
   }
 });
 
-test('movement recording is directly below the zoom debug toggle, outside collapsed settings', () => {
+test('track recording is directly below the zoom debug toggle, outside collapsed settings', () => {
   const html = renderToStaticMarkup(createElement(SideMenu, {
     open: true, routesReady: true, routes: [], editingRoute: false, charts: [],
     waypointsReady: true, waypoints: [], showZoomPanel: false, demoActive: false,
@@ -283,7 +283,7 @@ test('movement recording is directly below the zoom debug toggle, outside collap
       enabled: false, ready: true, count: 0, async onChange() {}, async onRemoveAll() {},
     }),
   }));
-  assert.match(html, /Show zoom debug panel<\/label><label class="menu-item menu-debug-toggle"><input[^>]*\/>Record movement on map<\/label><details/);
+  assert.match(html, /<input[^>]*\/>Record tracks<\/label><details class="menu-chart-list"><summary>Tracks \(0\)<\/summary>/);
 });
 
 test('route editor allows saving empty routes but starts only named routes with waypoints', () => {

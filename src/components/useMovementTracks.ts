@@ -25,7 +25,7 @@ export function useMovementTracks() {
       available.current = true;
       setReady(true);
     }).catch((e: unknown) => {
-      if (!cancelled) setError(`Cannot restore movement tracks: ${e instanceof Error ? e.message : String(e)} Recording and track changes are disabled.`);
+      if (!cancelled) setError(`Cannot restore tracks: ${e instanceof Error ? e.message : String(e)} Recording and track changes are disabled.`);
     });
     return () => { cancelled = true; available.current = false; };
   }, []);
@@ -54,14 +54,14 @@ export function useMovementTracks() {
       } catch (e) {
         failed.current = true;
         segment.current = undefined;
-        setError(`Movement recording stopped: ${e instanceof Error ? e.message : String(e)} Turn recording off and on to retry. Previously saved tracks are kept.`);
+        setError(`Track recording stopped: ${e instanceof Error ? e.message : String(e)} Turn recording off and on to retry. Previously saved tracks are kept.`);
       }
     });
   }, []);
 
   const changeEnabled = async (next: boolean) => {
-    if (!available.current) throw new Error('Movement track storage is unavailable or still loading.');
-    if (mutating.current) throw new Error('Another movement track change is still being saved.');
+    if (!available.current) throw new Error('Track storage is unavailable or still loading.');
+    if (mutating.current) throw new Error('Another track change is still being saved.');
     mutating.current = true;
     try {
       await queue.current;
@@ -77,8 +77,8 @@ export function useMovementTracks() {
   };
 
   const removeAll = async () => {
-    if (!available.current) throw new Error('Movement track storage is unavailable or still loading.');
-    if (mutating.current) throw new Error('Another movement track change is still being saved.');
+    if (!available.current) throw new Error('Track storage is unavailable or still loading.');
+    if (mutating.current) throw new Error('Another track change is still being saved.');
     mutating.current = true;
     try {
       await queue.current;

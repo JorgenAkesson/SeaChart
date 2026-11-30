@@ -31,7 +31,7 @@ export function TrackSettings({
       setConfirm(false);
     } catch (e) {
       setWriteError(
-        `Cannot change movement tracks: ${e instanceof Error ? e.message : String(e)}`,
+        `Cannot change tracks: ${e instanceof Error ? e.message : String(e)}`,
       );
     } finally {
       writing.current = false;
@@ -50,7 +50,7 @@ export function TrackSettings({
             void save(() => onChange(checked));
           }}
         />
-        Record movement on map
+        Record tracks
       </label>
       {(error || writeError) && (
         <p className="menu-setting-error" role="alert">
@@ -60,14 +60,14 @@ export function TrackSettings({
         </p>
       )}
       <details className="menu-chart-list">
-        <summary>Movement tracks ({count})</summary>
+        <summary>Tracks ({count})</summary>
         <div className="track-settings">
           <p>
             Records device GPS and demo GPS while the app is open and visible,
             with a compatible chart shown. GPS is enabled by default and can be disabled in Settings. Blue lines are
             device tracks; orange dashed lines are demo tracks.
           </p>
-          {!ready && !error && <p>Loading movement tracks...</p>}
+          {!ready && !error && <p>Loading tracks...</p>}
           <button
             type="button"
             className="menu-item"
@@ -77,7 +77,7 @@ export function TrackSettings({
             Remove all tracks
           </button>
           {confirm && (
-            <div role="group" aria-label="Remove all movement tracks">
+            <div role="group" aria-label="Remove all tracks">
               <p>
                 Remove all saved tracks? This cannot be undone. If recording is
                 enabled, the next position starts a new track.

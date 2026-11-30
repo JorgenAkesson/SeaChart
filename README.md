@@ -123,7 +123,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Saved routes survive restarts; active navigation does not. Storage failures are reported without
     applying unsaved changes. Routes do not check obstacles, chart errors, or safe passage and must
     not be used for navigation.
-  - **Movement tracks** – enable **Record movement on map**, directly below **Show zoom debug panel**,
+  - **Tracks** – enable **Record tracks**, directly below **Show zoom debug panel**,
     to save device GPS and demo
     movement while the app is open and visible, with a compatible WGS84 chart shown.
     Device GPS is enabled by default; enable it in Settings if disabled, or start demo GPS.

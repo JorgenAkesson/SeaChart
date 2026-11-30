@@ -27,13 +27,13 @@ export function isTrackPoint(value: unknown): value is TrackPoint {
 export function restoreTracks(values: unknown[]): MovementTrack[] {
   const tracks = new Map<string, MovementTrack>();
   for (const point of values) {
-    if (!isTrackPoint(point)) throw new Error('Saved movement track data is invalid.');
+    if (!isTrackPoint(point)) throw new Error('Saved track data is invalid.');
     let track = tracks.get(point.trackId);
     if (!track) {
       track = { id: point.trackId, source: point.source, points: [] };
       tracks.set(track.id, track);
     }
-    if (track.source !== point.source) throw new Error('A saved movement track mixes device and demo positions.');
+    if (track.source !== point.source) throw new Error('A saved track mixes device and demo positions.');
     track.points.push(point);
   }
   for (const track of tracks.values()) track.points.sort((a, b) => a.timestamp - b.timestamp);

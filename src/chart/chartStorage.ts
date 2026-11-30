@@ -39,8 +39,8 @@ export async function loadMovementTracks(): Promise<MovementTrack[]> {
       const transaction = db.transaction('trackPoints', 'readonly');
       const request = transaction.objectStore('trackPoints').getAll();
       transaction.oncomplete = () => resolve(request.result);
-      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot read movement tracks.'));
-      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot read movement tracks.'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot read tracks.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot read tracks.'));
     });
     return restoreTracks(points);
   } finally {
@@ -49,15 +49,15 @@ export async function loadMovementTracks(): Promise<MovementTrack[]> {
 }
 
 export async function saveTrackPoint(point: TrackPoint): Promise<void> {
-  if (!isTrackPoint(point)) throw new Error('Movement track point is invalid.');
+  if (!isTrackPoint(point)) throw new Error('Track point is invalid.');
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction('trackPoints', 'readwrite');
       transaction.objectStore('trackPoints').add(point);
       transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot save movement track point.'));
-      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot save movement track point.'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot save track point.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot save track point.'));
     });
   } finally {
     db.close();
@@ -71,8 +71,8 @@ export async function removeMovementTracks(): Promise<void> {
       const transaction = db.transaction('trackPoints', 'readwrite');
       transaction.objectStore('trackPoints').clear();
       transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot remove movement tracks.'));
-      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot remove movement tracks.'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cannot remove tracks.'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cannot remove tracks.'));
     });
   } finally {
     db.close();
