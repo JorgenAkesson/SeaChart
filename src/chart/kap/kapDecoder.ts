@@ -81,8 +81,15 @@ function readRowIndex(data: Uint8Array, firstRow: number, height: number): Uint3
   return offsets;
 }
 
-/** Decodes a (normalized) KAP file into palette indices. */
-export function decodeKap(data: Uint8Array): KapRaster {
+export interface KapRowReader {
+  width: number;
+  height: number;
+  palette: Uint32Array;
+  readRow: (row: number, output: Uint8Array) => void;
+}
+
+/** Reads compressed rows without allocating a whole-chart raster. */
+export function openKapRows(data: Uint8Array): KapRowReader {
   const marker = findKapDataMarker(data);
   if (marker < 0) throw new Error('Not a KAP file: no end-of-header marker found.');
   const header = parseKapHeader(new TextDecoder('latin1').decode(data.subarray(0, marker)));
@@ -100,7 +107,6 @@ export function decodeKap(data: Uint8Array): KapRaster {
   for (const [i, [r, g, b]] of header.palette) palette[i] = (0xff << 24) | (b << 16) | (g << 8) | r;
 
   const len = data.length;
-  const indices = new Uint8Array(width * height);
   const shift = 7 - depth;
   const valueMask = ((1 << depth) - 1) << shift;
   const countMask = (1 << shift) - 1;
@@ -123,10 +129,10 @@ export function decodeKap(data: Uint8Array): KapRaster {
    * Decodes one row and returns the position after it. `limit` is the next row's offset when
    * an index table is available; it's used (like GDAL) to recover rows containing a stray 0 byte.
    */
-  const decodeRow = (start: number, row: number, limit?: number): number => {
+  const decodeRow = (start: number, row: number, output: Uint8Array, limit?: number): number => {
     let pos = readRowMarker(start, row !== 0)[1];
-    let px = row * width;
-    const end = px + width;
+    let px = 0;
+    const end = width;
     for (;;) {
       while (pos < len) {
         let b = data[pos++];
@@ -139,8 +145,8 @@ export function decodeKap(data: Uint8Array): KapRaster {
         }
         let n = run + 1;
         if (px + n > end) n = end - px;
-        if (n === 1) indices[px] = value;
-        else if (n > 0) indices.fill(value, px, px + n);
+        if (n === 1) output[px] = value;
+        else if (n > 0) output.fill(value, px, px + n);
         px += n;
       }
       // Complete (or just one pixel short, which some charts are): done.
@@ -158,14 +164,92 @@ export function decodeKap(data: Uint8Array): KapRaster {
 
   const firstRow = marker + 3;
   const rowIndex = readRowIndex(data, firstRow, height);
-  if (rowIndex) {
-    for (let row = 0; row < height; row++) decodeRow(rowIndex[row], row, row + 1 < height ? rowIndex[row + 1] : undefined);
-  } else {
-    let pos = firstRow;
-    for (let row = 0; row < height && pos < len; row++) pos = decodeRow(pos, row);
-  }
+  const offsets = rowIndex ?? new Uint32Array(height);
+  let indexedRows = 0;
+  let nextOffset = firstRow;
+  return {
+    width, height, palette,
+    readRow(row, output) {
+      if (!Number.isInteger(row) || row < 0 || row >= height || output.length !== width) throw new Error('Invalid KAP row request.');
+      output.fill(0);
+      if (rowIndex) {
+        decodeRow(offsets[row], row, output, row + 1 < height ? offsets[row + 1] : undefined);
+      } else if (row < indexedRows) {
+        decodeRow(offsets[row], row, output, row + 1 < indexedRows ? offsets[row + 1] : undefined);
+      } else {
+        while (indexedRows <= row) {
+          output.fill(0);
+          offsets[indexedRows] = nextOffset;
+          if (nextOffset < len) nextOffset = decodeRow(nextOffset, indexedRows, output);
+          indexedRows++;
+        }
+      }
+    },
+  };
+}
 
+/** Decodes a (normalized) KAP file into palette indices. */
+export function decodeKap(data: Uint8Array): KapRaster {
+  const reader = openKapRows(data);
+  const { width, height, palette } = reader;
+  const indices = new Uint8Array(width * height);
+  for (let row = 0; row < height; row++) reader.readRow(row, indices.subarray(row * width, (row + 1) * width));
   return { width, height, indices, palette };
+}
+
+export interface KapTile {
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray<ArrayBuffer>;
+}
+
+/** Box-filters just one tile, using a single source row as scratch space. */
+export function decodeKapTile(reader: KapRowReader, level: number, tx: number, ty: number, tileSize = 512): KapTile {
+  const { width, height, palette } = reader;
+  if (!Number.isInteger(level) || level < 0 || level > Math.ceil(Math.log2(Math.max(width, height))) ||
+    !Number.isInteger(tx) || tx < 0 || !Number.isInteger(ty) || ty < 0 ||
+    !Number.isInteger(tileSize) || tileSize < 1 || tileSize > 512) throw new Error('Invalid KAP tile request.');
+  const factor = 2 ** level;
+  const x0 = tx * tileSize;
+  const y0 = ty * tileSize;
+  const tw = Math.min(tileSize, Math.ceil(width / factor) - x0);
+  const th = Math.min(tileSize, Math.ceil(height / factor) - y0);
+  if (tw <= 0 || th <= 0) throw new Error('KAP tile is outside the chart.');
+  const rgba = new Uint8ClampedArray(tw * th * 4);
+  const row = new Uint8Array(width);
+  const sums = new Float64Array(tw * 3);
+  const opaque = new Uint32Array(tw);
+  const sx0 = x0 * factor;
+  const sx1 = Math.min(width, (x0 + tw) * factor);
+  for (let y = 0; y < th; y++) {
+    sums.fill(0);
+    opaque.fill(0);
+    const sy0 = (y0 + y) * factor;
+    const sy1 = Math.min(height, sy0 + factor);
+    for (let sy = sy0; sy < sy1; sy++) {
+      reader.readRow(sy, row);
+      for (let sx = sx0; sx < sx1; sx++) {
+        const color = palette[row[sx]];
+        if (!(color >>> 24)) continue;
+        const x = Math.floor((sx - sx0) / factor);
+        const i = x * 3;
+        sums[i] += color & 0xff;
+        sums[i + 1] += (color >>> 8) & 0xff;
+        sums[i + 2] += (color >>> 16) & 0xff;
+        opaque[x]++;
+      }
+    }
+    for (let x = 0; x < tw; x++) {
+      const count = opaque[x];
+      if (!count) continue;
+      const i = (y * tw + x) * 4;
+      rgba[i] = sums[x * 3] / count;
+      rgba[i + 1] = sums[x * 3 + 1] / count;
+      rgba[i + 2] = sums[x * 3 + 2] / count;
+      rgba[i + 3] = 255 * count / ((Math.min(width, (x0 + x + 1) * factor) - (x0 + x) * factor) * (sy1 - sy0));
+    }
+  }
+  return { width: tw, height: th, rgba };
 }
 
 /** Halves an RGBA image with alpha-weighted 2x2 averaging. */

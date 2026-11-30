@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Route } from '../chart/routes';
+import { formatRouteLength, type Route } from '../chart/routes';
 import type { Waypoint } from '../chart/waypoints';
 
 export type RouteDraft = Pick<Route, 'name' | 'waypointNumbers'> & { id?: number };
@@ -88,6 +88,7 @@ export function RouteEditor({ draft, waypoints, onChange, onSave, onCancel, onHi
           <input autoFocus required maxLength={100} value={draft.name} disabled={busy}
             onChange={(event) => onChange({ ...draft, name: event.target.value })} />
         </label>
+        <p>Total length: {formatRouteLength(draft.waypointNumbers, waypoints)}</p>
         <p>Tap map markers to select waypoints, or tap the map to create one. Drag the title bar to move this editor out of the way. You can also hide and show it without losing changes.</p>
         <ol className="route-points">
           {draft.waypointNumbers.map((number, index) => {

@@ -1,4 +1,5 @@
-import type { Waypoint } from './waypoints';
+import { validWaypointPosition, type Waypoint } from './waypoints';
+import { rhumbNavigation } from './position';
 
 export interface Route {
   id: number;
@@ -19,6 +20,31 @@ export interface RouteNavigation {
 }
 
 export type NavigationSelection = { kind: 'waypoint'; number: number } | RouteNavigation;
+
+/** Sums ordered legs, optionally starting at the current target rather than the first waypoint. */
+export function routeLengthNm(numbers: number[], waypoints: Waypoint[], fromNumber?: number): number | undefined {
+  const start = fromNumber === undefined ? 0 : numbers.indexOf(fromNumber);
+  if (start < 0) return undefined;
+  const byNumber = new Map(waypoints.map((point) => [point.number, point]));
+  let total = 0;
+  let previous: Waypoint | undefined;
+  for (const number of numbers.slice(start)) {
+    const point = byNumber.get(number);
+    if (!point || !validWaypointPosition(point)) return undefined;
+    if (previous) {
+      const leg = rhumbNavigation(previous, point);
+      if (!leg) return undefined;
+      total += leg.distanceNm;
+    }
+    previous = point;
+  }
+  return total;
+}
+
+export function formatRouteLength(numbers: number[], waypoints: Waypoint[]): string {
+  const length = routeLengthNm(numbers, waypoints);
+  return length === undefined ? 'length unavailable' : `${length.toFixed(3)} NM`;
+}
 
 export function isRouteStore(value: unknown): value is RouteStore {
   if (!value || typeof value !== 'object' ||

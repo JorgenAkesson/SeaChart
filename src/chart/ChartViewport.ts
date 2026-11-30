@@ -1,5 +1,6 @@
 import { ChartLayer, unionBounds, type Bounds, type LayerSpec, type ViewTransform } from './ChartLayer';
 import { SEA_COLOR } from './ChartRenderer';
+import { ChartTileCache } from './ChartTileCache';
 import { latLonToWorld, nauticalScaleBar, unwrapLon, verticalMapSpanNm, worldToLatLon, type NauticalScaleBar } from './georef';
 import { formatNavigationLine, positionChartError, predictPosition, validPosition, waypointNavigation, type ChartPosition } from './position';
 import { validWaypointPosition, type Waypoint, type WaypointPosition } from './waypoints';
@@ -13,7 +14,6 @@ const DOUBLE_TAP_MS = 350;
 const WAYPOINT_TAP_RADIUS = 22;
 const MAX_WAYPOINT_TAP_MS = 500;
 const WAYPOINT_HOLD_MS = 500;
-const FRAME_BUDGET_MS = 12;
 
 type Point = { x: number; y: number };
 
@@ -34,6 +34,7 @@ export class ChartViewport {
   onDraw?: (center: Point, geo: boolean, zoom: ZoomState, scaleBar?: NauticalScaleBar) => void;
   onLayerReady?: (id: string, decodeMs: number) => void;
   onLayerError?: (id: string, message: string) => void;
+  onLoadingChange?: (count: number) => void;
   onWaypointTap?: (number: number) => void;
   onWaypointMove?: (number: number, position: WaypointPosition) => void;
   onWaypointMoveError?: (message: string) => void;
@@ -41,6 +42,18 @@ export class ChartViewport {
 
   /** Bottom to top. */
   private layers: ChartLayer[] = [];
+  private readonly tileCache = new ChartTileCache(
+    () => this.requestDraw(),
+    (id, ms) => {
+      const layer = this.layers.find((item) => item.id === id);
+      if (layer && layer.decodeMs === undefined) {
+        layer.decodeMs = ms;
+        this.onLayerReady?.(id, ms);
+      }
+    },
+    (id, message) => this.onLayerError?.(id, message),
+    (count) => this.onLoadingChange?.(count),
+  );
   private view: ViewTransform | null = null;
   private focusPoint: Point | undefined;
   private position: ChartPosition | undefined;
@@ -97,12 +110,13 @@ export class ChartViewport {
     this.canvas.removeEventListener('lostpointercapture', this.onPointerUp);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     cancelAnimationFrame(this.frame);
+    this.tileCache.dispose();
     for (const layer of this.layers) layer.destroy();
     this.layers = [];
   }
 
   /**
-   * Syncs the layer stack with `specs` (bottom to top): starts decoding new charts, frees
+   * Syncs the layer stack with `specs` (bottom to top): registers new charts, frees
    * removed ones and applies order/visibility. Zooms to newly added charts.
    */
   setLayers(specs: LayerSpec[]) {
@@ -118,7 +132,7 @@ export class ChartViewport {
         layer.setVisible(spec.visible);
       } else {
         try {
-          layer = new ChartLayer(spec, this.handleReady, this.handleError);
+          layer = new ChartLayer(spec, this.tileCache);
         } catch (e) {
           const id = spec.id;
           queueMicrotask(() => this.onLayerError?.(id, e instanceof Error ? e.message : String(e)));
@@ -350,15 +364,6 @@ export class ChartViewport {
       point.y >= layer.bounds.y0 && point.y <= layer.bounds.y1);
   }
 
-  private handleReady = (layer: ChartLayer) => {
-    this.onLayerReady?.(layer.id, layer.decodeMs ?? 0);
-    this.requestDraw();
-  };
-
-  private handleError = (layer: ChartLayer, message: string) => {
-    this.onLayerError?.(layer.id, message);
-  };
-
   private get allBounds(): Bounds | undefined {
     return unionBounds(this.layers.map((l) => l.bounds));
   }
@@ -400,19 +405,21 @@ export class ChartViewport {
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
     const { view } = this;
+    this.tileCache.beginFrame();
     if (!this.layers.length || !view) {
+      this.tileCache.endFrame();
       drawPlaceholder(ctx, this.size.w, this.size.h, dpr);
       return;
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = SEA_COLOR;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    const deadline = performance.now() + FRAME_BUDGET_MS;
     let complete = true;
     const visibleLayers = this.visibleLayers;
-    for (const layer of visibleLayers) {
-      if (!layer.draw(ctx, view, dpr, deadline)) complete = false;
+    for (const [index, layer] of visibleLayers.entries()) {
+      if (!layer.draw(ctx, view, dpr, visibleLayers.length - index)) complete = false;
     }
+    this.tileCache.endFrame();
     const compatible = !positionChartError(visibleLayers);
     if (compatible && this.tracks.length > 0) {
       ctx.save();

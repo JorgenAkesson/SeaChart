@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { Route } from '../chart/routes';
+import { formatRouteLength, type Route } from '../chart/routes';
 import type { Waypoint } from '../chart/waypoints';
 
 interface RoutesSettingsProps {
@@ -25,7 +25,7 @@ export function RoutesSettings({ routes, waypoints, activeRouteId, editingRoute,
         {routes.length === 0 && <p>No routes saved.</p>}
         {routes.map((route) => (
           <section className="route-setting" key={route.id} aria-label={`Route ${route.name}`}>
-            <h3>{route.name}{route.id === activeRouteId ? ' (active)' : ''}</h3>
+            <h3>{route.name} ({formatRouteLength(route.waypointNumbers, waypoints)}){route.id === activeRouteId ? ' (active)' : ''}</h3>
             <ol>
               {route.waypointNumbers.map((number) => (
                 <li key={number}>#{number} {waypoints.find((point) => point.number === number)?.name ?? 'Missing waypoint'}</li>

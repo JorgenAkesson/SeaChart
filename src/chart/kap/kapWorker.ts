@@ -1,21 +1,32 @@
-import { buildOverviews, decodeKap, type KapRaster, type RgbaLevel } from './kapDecoder';
+import { decodeKapTile, openKapRows, type KapRowReader, type KapTile } from './kapDecoder';
 
 export interface DecodeRequest {
-  data: ArrayBuffer;
+  chartId: string;
+  data?: ArrayBuffer;
+  level: number;
+  tx: number;
+  ty: number;
 }
 
 export type DecodeResponse =
-  | { ok: true; raster: KapRaster; overviews: RgbaLevel[]; decodeMs: number }
+  | { ok: true; tile: KapTile; decodeMs: number }
   | { ok: false; error: string };
+
+let chartId: string | undefined;
+let reader: KapRowReader | undefined;
 
 self.onmessage = (event: MessageEvent<DecodeRequest>) => {
   try {
     const start = performance.now();
-    const raster = decodeKap(new Uint8Array(event.data.data));
-    const overviews = buildOverviews(raster);
-    const response: DecodeResponse = { ok: true, raster, overviews, decodeMs: performance.now() - start };
-    const transfer = [raster.indices.buffer, raster.palette.buffer, ...overviews.map((l) => l.rgba.buffer)];
-    self.postMessage(response, { transfer });
+    const request = event.data;
+    if (request.data) {
+      reader = openKapRows(new Uint8Array(request.data));
+      chartId = request.chartId;
+    }
+    if (!reader || chartId !== request.chartId) throw new Error('Chart source is unavailable for decoding.');
+    const tile = decodeKapTile(reader, request.level, request.tx, request.ty);
+    const response: DecodeResponse = { ok: true, tile, decodeMs: performance.now() - start };
+    self.postMessage(response, { transfer: [tile.rgba.buffer] });
   } catch (e) {
     const response: DecodeResponse = { ok: false, error: e instanceof Error ? e.message : String(e) };
     self.postMessage(response);

@@ -93,6 +93,8 @@ export function WaypointsDialog({ store, initialPosition, initialWaypoint, saveA
             {error && <div className="dialog-error" role="alert">{error}</div>}
             <div className="dialog-actions">
               <button type="button" disabled={busy} onClick={onClose}>Cancel</button>
+              {draft.number !== undefined && <button type="button" disabled={!saveAvailable || busy}
+                onClick={() => void save({ ...store, points: store.points.filter((point) => point.number !== draft.number) })}>Remove waypoint</button>}
               {!addToRoute && <button type="button" disabled={!saveAvailable || !valid || busy}
                 onClick={() => submit(true)}>Save and navigate</button>}
               <button type="submit" className="primary" disabled={!saveAvailable || !valid || busy}>{busy ? 'Saving…' : addToRoute ? 'Save and add to route' : 'Save waypoint'}</button>

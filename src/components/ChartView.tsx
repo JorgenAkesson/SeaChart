@@ -30,6 +30,7 @@ import {
   type ZoomVisibilitySettings,
 } from "../chart/zoomVisibility";
 import type { Waypoint, WaypointPosition } from "../chart/waypoints";
+import { routeLengthNm } from "../chart/routes";
 import type { MovementTrack, TrackSource } from "../chart/tracks";
 import {
   loadMapView,
@@ -128,6 +129,7 @@ export function ChartView({
 
   /** Decode time per ready layer id. */
   const [decoded, setDecoded] = useState<Record<string, number>>({});
+  const [decodingCount, setDecodingCount] = useState(0);
   const [panel, setPanel] = useState<Panel>({ kind: "none" });
   const [positionInBounds, setPositionInBounds] = useState(false);
   const [zoom, setZoom] = useState<ZoomState>({ factor: 1, min: 0.5, max: 1 });
@@ -172,6 +174,12 @@ export function ChartView({
     currentFix && navigationTarget
       ? waypointNavigation(currentFix, navigationTarget)
       : undefined;
+  const routeTailNm = useMemo(() =>
+    activeRouteWaypointNumbers && navigationTarget
+      ? routeLengthNm(activeRouteWaypointNumbers, waypoints, navigationTarget.number)
+      : undefined,
+  [activeRouteWaypointNumbers, waypoints, navigationTarget]);
+  const remainingNm = navigation && routeTailNm !== undefined ? navigation.distanceNm + routeTailNm : undefined;
   const distance =
     currentFix && distanceTarget
       ? waypointNavigation(currentFix, distanceTarget)
@@ -274,6 +282,7 @@ export function ChartView({
         : `x ${Math.round(center.x)}  y ${Math.round(center.y)}`;
     };
     viewport.onLayerReady = (id, ms) => setDecoded((d) => ({ ...d, [id]: ms }));
+    viewport.onLoadingChange = setDecodingCount;
     viewport.onLayerError = (id, message) => errorRef.current(id, message);
     viewport.onWaypointTap = (number) => {
       setChartMenu(undefined);
@@ -399,7 +408,6 @@ export function ChartView({
   }, [layers, currentFix, positionMode, zoom.verticalNm, zoomVisibility]);
 
   const readyCount = layers.filter((l) => decoded[l.id] !== undefined).length;
-  const decodingCount = layers.length - readyCount;
   const geo = layers.some((l) => isGeoreferenced(l.chart));
   const infoLayer =
     panel.kind === "info" ? layers.find((l) => l.id === panel.id) : undefined;
@@ -474,7 +482,7 @@ export function ChartView({
           </p>
         </div>
       )}
-      {layers.length > 0 && readyCount === 0 && (
+      {layers.length > 0 && decodingCount > 0 && readyCount === 0 && (
         <div className="chart-overlay">
           <div className="chart-message">
             <div className="spinner" />
@@ -483,7 +491,6 @@ export function ChartView({
         </div>
       )}
       {layers.length > 0 &&
-        readyCount > 0 &&
         !effectiveLayers.some((layer) => layer.visible) && (
           <div className="chart-overlay">
             <p>
@@ -610,7 +617,7 @@ export function ChartView({
               {routeProgress && <div>{routeProgress}</div>}
               {navigation && currentFix ? (
                 <>
-                  <div>{formatNavigation(navigation)}</div>
+                  <div>{formatNavigation(navigation, activeRouteWaypointNumbers ? "Next waypoint" : "Distance")}</div>
                   {currentFix.accuracy > WAYPOINT_ARRIVAL_NM * 1852 && (
                     <div>
                       GPS accuracy ±{Math.ceil(currentFix.accuracy)} m exceeds
@@ -628,6 +635,12 @@ export function ChartView({
                         positionError ??
                         "Waiting for a current position…")}
                 </div>
+              )}
+              {activeRouteWaypointNumbers && (
+                <>
+                  {!navigation && <div>Next waypoint: unavailable</div>}
+                  <div>To end: {remainingNm === undefined ? "unavailable" : `${remainingNm.toFixed(3)} NM`}</div>
+                </>
               )}
               <div className="navigation-actions">
                 <button type="button" onClick={onStopNavigation}>

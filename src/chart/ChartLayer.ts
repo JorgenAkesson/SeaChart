@@ -10,7 +10,7 @@ import {
   type Affine,
   type Point,
 } from './georef';
-import { decodeKapInWorker } from './kap/decodeKapInWorker';
+import type { ChartTileCache } from './ChartTileCache';
 
 /** A chart in the layer stack, as managed by the app. */
 export interface LayerSpec {
@@ -64,7 +64,7 @@ function polygonArea(points: Point[]): number {
 export const isGeoreferenced = (chart: ChartFile) => !!chart.kap && !!fitPixelToWorld(chart.kap.refs);
 
 /**
- * One chart in the layer stack: decodes the raster in a worker and draws it into world
+ * One chart in the layer stack: draws on-demand raster tiles into world
  * coordinates, clipped to the chart border (PLY) so its margins don't cover other charts.
  */
 export class ChartLayer {
@@ -83,9 +83,8 @@ export class ChartLayer {
   renderer: ChartRenderer | null = null;
   decodeMs?: number;
   private readonly clip?: Point[];
-  private readonly abort = new AbortController();
 
-  constructor(spec: LayerSpec, onReady: (layer: ChartLayer) => void, onError: (layer: ChartLayer, message: string) => void) {
+  constructor(spec: LayerSpec, cache: ChartTileCache) {
     this.id = spec.id;
     this.chart = spec.chart;
     this.visible = spec.visible;
@@ -120,20 +119,10 @@ export class ChartLayer {
       }
     }
 
-    decodeKapInWorker(spec.chart.data, this.abort.signal)
-      .then((decoded) => {
-        if (this.abort.signal.aborted) return;
-        this.renderer = new ChartRenderer(decoded);
-        this.decodeMs = decoded.decodeMs;
-        onReady(this);
-      })
-      .catch((e: unknown) => {
-        if (!this.abort.signal.aborted) onError(this, e instanceof Error ? e.message : String(e));
-      });
+    this.renderer = new ChartRenderer(this.id, spec.chart.data, this.width, this.height, cache);
   }
 
   destroy() {
-    this.abort.abort();
     this.renderer?.dispose();
     this.renderer = null;
   }
@@ -141,11 +130,10 @@ export class ChartLayer {
   setVisible(visible: boolean) {
     if (visible === this.visible) return;
     this.visible = visible;
-    if (!visible) this.renderer?.clearCache();
   }
 
   /** Draws the layer; returns false if another frame is needed to complete it. */
-  draw(ctx: CanvasRenderingContext2D, view: ViewTransform, dpr: number, deadline: number): boolean {
+  draw(ctx: CanvasRenderingContext2D, view: ViewTransform, dpr: number, priority: number): boolean {
     if (!this.visible || !this.renderer) return true;
     const k = view.scale * dpr;
     const toDevice: Affine = { a: k, b: 0, c: 0, d: k, e: view.ox * dpr, f: view.oy * dpr };
@@ -167,7 +155,7 @@ export class ChartLayer {
       ctx.closePath();
       ctx.clip();
     }
-    const complete = this.renderer.draw(ctx, composeAffine(toDevice, this.toWorld), deadline);
+    const complete = this.renderer.draw(ctx, composeAffine(toDevice, this.toWorld), priority);
     ctx.restore();
     return complete;
   }

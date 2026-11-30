@@ -21,6 +21,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     search clears the selection. To create one, tap or click a position on a visible,
     georeferenced WGS84 chart, choose **Set waypoint**, then save the proposed name and coordinates.
     Small purple markers show each waypoint's name; tap or click a marker to edit it.
+    **Remove waypoint** in the edit dialog deletes the saved waypoint and its references from all routes.
     **Find** centers the chart on a waypoint without changing the zoom, including when it lies
     outside the opened charts. A visible georeferenced WGS84 chart is required.
     Deleting points leaves gaps
@@ -86,6 +87,13 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     storage transaction. Empty routes remain editable, but Start is disabled.
     Start selects the first waypoint and replaces any current navigation. Device GPS is enabled
     by default; if disabled, enable it in Settings or start demo GPS. The status shows the route name and waypoint progress.
+    Route names are followed by their total length in NM: the sum of consecutive waypoint legs,
+    without closing the route back to its start. The editor updates this length as you change
+    the draft. Active navigation also shows the distance to the next waypoint and to the route end
+    (current position to the target, plus all subsequent legs). Distances use the same shortest
+    rhumb-line calculation as waypoint navigation. Without a current GPS/demo fix, total length
+    remains visible but live remaining distances are unavailable. Saved waypoint or route edits
+    recalculate the readings; total length does not include travel from the boat to the first waypoint.
     A thin line joins all waypoints in the active route in sailing order, including completed
     legs. It updates when route or waypoint changes are saved and disappears when route
     navigation ends; the existing current-target navigation line remains separate.
@@ -145,8 +153,16 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     incompatible view), charts are fitted. View-storage failures are reported.
   - New charts are stacked by scale (most detailed on top), and the view zooms to them.
   - Manage charts through **Charts** in Settings; there is no Charts button on the map.
-  - Decoding runs in a Web Worker (a 12000×9000 chart decodes in well under a second).
-  - Tiled rendering with pre-computed overview levels, so even large charts pan and zoom smoothly.
+  - Chart pixels are decoded on demand in a single background worker. Hidden and off-screen
+    charts do not trigger decoding, and obsolete requests are cancelled when the view changes.
+    Compressed chart files remain saved; no charts are automatically removed.
+  - All charts share a 32 MiB rendered-tile cache, rather than retaining a full decoded raster
+    and separate cache for every chart. Compressed rows are read into a single-row scratch buffer,
+    preserving full-resolution detail without allocating a whole-chart image. Small overview tiles
+    provide coverage while detail loads. If the view exceeds the cache budget, upper layers get
+    detail first; panning or zooming loads the newly needed tiles automatically.
+    This limits raster-cache memory, not total app memory: original compressed files, the screen
+    canvas, worker scratch space, and browser/GPU overhead also use memory.
     Charts that aren't north-up (rotated `REF` points) are drawn rotated.
   - Pinch / drag (touch), mouse wheel / drag (desktop), and double-tap to zoom in.
     The map has no zoom-in, zoom-out, or fit-all buttons.
@@ -213,10 +229,11 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
 | `src/components/useDemoPosition.ts`       | Start and stop demo position updates                                            |
 | `src/chart/bsb/bsbCatalog.ts`             | `.BSB` chart catalog parser (chart info and KAP panel list)                     |
 | `src/chart/kap/kapHeader.ts`              | KAP text header parser (shared record helpers)                                  |
-| `src/chart/kap/kapDecoder.ts`             | KAP raster decoder (RLE rows, index table, NO1) and overview builder            |
+| `src/chart/kap/kapDecoder.ts`             | KAP row reader and on-demand raster tiles (RLE rows, index table, NO1)         |
 | `src/chart/kap/kapWorker.ts`              | Web Worker that runs the decoder                                                |
 | `src/chart/georef.ts`                     | Affine helpers, world (Mercator) ↔ lat/lon, pixel → world fit from `REF` points |
 | `src/chart/ChartLayer.ts`                 | One chart in the stack: decoding, placement, `PLY` border clipping              |
+| `src/chart/ChartTileCache.ts`             | Shared bounded tile cache, decode queue, cancellation and worker lifecycle     |
 | `src/chart/ChartRenderer.ts`              | Tiled canvas renderer for one chart                                             |
 | `src/chart/ChartViewport.ts`              | Layer stack, canvas sizing, pan/zoom gestures, draw loop                        |
 | `android/`                                | Capacitor-generated native Android project                                      |
@@ -259,7 +276,8 @@ A `.kap` file is a raster chart:
    continuation bytes where bit 7 is set) – terminated by `0x00`.
 4. File ends with an **index table** of 32-bit big-endian offsets to each row, plus the offset of the table.
 
-The decoder maps row pixels to the `RGB` palette and builds downscaled overviews for zoomed-out views.
+The decoder reads compressed rows and maps pixels through the `RGB` palette to produce only requested
+tiles, averaging source pixels for zoomed-out views without retaining whole-chart rasters.
 Note: some commercial charts use the encrypted BSB 4 variant, which cannot be decoded.
 
 A `.BSB` file is a text-only catalog for one chart, e.g. `CHT/NA=name,NU=number`, `CED/SE=..,ED=date`,

@@ -10,7 +10,7 @@ import { DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './chart/zo
 import { ZoomVisibilityDialog } from './components/ZoomVisibilityDialog';
 import { WaypointsDialog } from './components/WaypointsDialog';
 import { putWaypoint, type Waypoint, type WaypointPosition, type WaypointStore } from './chart/waypoints';
-import { advanceRouteNavigation, putRoute, reconcileRouteNavigation, removeMissingRouteWaypoints, validateRouteWaypoints, type NavigationSelection, type Route, type RouteStore } from './chart/routes';
+import { advanceRouteNavigation, formatRouteLength, putRoute, reconcileRouteNavigation, removeMissingRouteWaypoints, validateRouteWaypoints, type NavigationSelection, type Route, type RouteStore } from './chart/routes';
 import { RouteEditor, type RouteDraft } from './components/RouteEditor';
 import { TrackSettings } from './components/TrackSettings';
 import { useMovementTracks } from './components/useMovementTracks';
@@ -337,7 +337,7 @@ export default function App() {
             onMapViewError={setMapViewError}
             navigationTarget={navigationTarget}
             routeProgress={activeRoute && navigationSelection
-              ? `${activeRoute.name}: waypoint ${activeRoute.waypointNumbers.indexOf(navigationSelection.number) + 1} of ${activeRoute.waypointNumbers.length}` : undefined}
+              ? `${activeRoute.name} (${formatRouteLength(activeRoute.waypointNumbers, waypoints.points)}): waypoint ${activeRoute.waypointNumbers.indexOf(navigationSelection.number) + 1} of ${activeRoute.waypointNumbers.length}` : undefined}
             routeEditing={!!routeDraft}
             tracks={movement.tracks}
             movementRecording={movement.enabled}

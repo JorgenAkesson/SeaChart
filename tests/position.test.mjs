@@ -23,6 +23,7 @@ let SideMenu;
 let tracks;
 let RouteEditor;
 let TrackSettings;
+let WaypointsDialog;
 
 before(async () => {
   server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
@@ -42,6 +43,7 @@ before(async () => {
   tracks = await server.ssrLoadModule('/src/chart/tracks.ts');
   ({ RouteEditor } = await server.ssrLoadModule('/src/components/RouteEditor.tsx'));
   ({ TrackSettings } = await server.ssrLoadModule('/src/components/TrackSettings.tsx'));
+  ({ WaypointsDialog } = await server.ssrLoadModule('/src/components/WaypointsDialog.tsx'));
 });
 
 after(async () => {
@@ -55,6 +57,7 @@ function makeViewport() {
   viewport.routeWaypointNumbers = [];
   viewport.routePathNumbers = [];
   viewport.tracks = [];
+  viewport.tileCache = { beginFrame() {}, endFrame() {}, dispose() {} };
   return viewport;
 }
 
@@ -106,6 +109,75 @@ test('routes share waypoint references, preserve order and allow empty routes wi
   assert.equal(routes.isRouteStore({ nextId: 1, routes: [] }), true);
   assert.equal(routes.isRouteStore({ nextId: 2, routes: [{ id: 1, name: 'Bad', waypointNumbers: [-1] }] }), false);
   assert.equal(routes.isRouteStore({ nextId: 2, routes: [store.routes[0], store.routes[0]] }), false);
+});
+
+test('route lengths sum ordered rhumb-line legs and recalculate after edits without bridging missing references', () => {
+  const degreeNm = Math.PI / 180 * 6_371_008.8 / 1852;
+  const points = [
+    { number: 1, name: 'A', latitude: 0, longitude: 0 },
+    { number: 2, name: 'B', latitude: 0, longitude: 1 },
+    { number: 3, name: 'C', latitude: 1, longitude: 1 },
+    { number: 4, name: 'Same as B', latitude: 0, longitude: 1 },
+  ];
+  assert.ok(Math.abs(routes.routeLengthNm([1, 2, 3], points) - 2 * degreeNm) < 1e-8);
+  assert.equal(routes.routeLengthNm([], points), 0);
+  assert.equal(routes.routeLengthNm([1], points), 0);
+  assert.equal(routes.routeLengthNm([1, 2, 4, 3], points), routes.routeLengthNm([1, 2, 3], points));
+  assert.ok(routes.routeLengthNm([1, 3, 2], points) > routes.routeLengthNm([1, 2, 3], points));
+  assert.ok(routes.routeLengthNm([1, 2, 3], points.map(p => p.number === 2 ? { ...p, longitude: 2 } : p)) > 2 * degreeNm);
+  assert.ok(routes.routeLengthNm([1, 3], points) < 2 * degreeNm);
+  assert.equal(routes.routeLengthNm([1, 9, 3], points), undefined);
+  assert.equal(routes.routeLengthNm([1], [{ ...points[0], latitude: 90 }]), undefined);
+  const crossing = [{ ...points[0], longitude: 179.75 }, { ...points[1], longitude: -179.75 }];
+  assert.ok(Math.abs(routes.routeLengthNm([1, 2], crossing) - 0.5 * degreeNm) < 1e-8);
+});
+
+test('distance to route end adds the current target distance only to subsequent legs', () => {
+  const degreeNm = Math.PI / 180 * 6_371_008.8 / 1852;
+  const points = [0, 1, 2].map((longitude, i) => ({ number: i + 1, name: `P${i}`, latitude: 0, longitude }));
+  for (const [target, boatLon, expected] of [[1, -0.5, 2.5], [2, 0.5, 1.5], [3, 1.5, 0.5]]) {
+    const reading = position.waypointNavigation(
+      { latitude: 0, longitude: boatLon, accuracy: 3, timestamp: 1000 }, points[target - 1], 1000,
+    );
+    const remaining = reading.distanceNm + routes.routeLengthNm([1, 2, 3], points, target);
+    assert.ok(Math.abs(remaining - expected * degreeNm) < 1e-8);
+  }
+  assert.equal(routes.routeLengthNm([1, 2, 3], points, 9), undefined);
+  assert.equal(routes.routeLengthNm([1, 2, 9], points, 2), undefined);
+});
+
+test('route settings and editor show the summed length after the route name', () => {
+  const points = [0, 1, 2].map((longitude, i) => ({ number: i + 1, name: `P${i}`, latitude: 0, longitude }));
+  const expected = (2 * Math.PI / 180 * 6_371_008.8 / 1852).toFixed(3);
+  const route = { id: 1, name: 'Trip', waypointNumbers: [1, 2, 3] };
+  const settings = renderToStaticMarkup(createElement(RoutesSettings, {
+    routes: [route], waypoints: points, editingRoute: false, onStart() {}, onEdit() {}, async onDelete() {},
+  }));
+  assert.ok(settings.includes(`<h3>Trip (${expected} NM)</h3>`));
+  const editor = renderToStaticMarkup(createElement(RouteEditor, {
+    draft: route, waypoints: points, onChange() {}, async onSave() {}, onCancel() {}, onHide() {},
+  }));
+  assert.ok(editor.indexOf(`Total length: ${expected} NM`) > editor.indexOf('Route name'));
+  const invalid = renderToStaticMarkup(createElement(RoutesSettings, {
+    routes: [route], waypoints: [], editingRoute: false, onStart() {}, onEdit() {}, async onDelete() {},
+  }));
+  assert.match(invalid, /Trip \(length unavailable\)/);
+});
+
+test('only saved waypoint edit dialogs offer removal, disabled when storage is unavailable', () => {
+  const point = { number: 1, name: 'Harbour', latitude: 59.4, longitude: 17.45 };
+  const props = {
+    store: { nextNumber: 2, points: [point] },
+    saveAvailable: true, onNavigate() {}, async onSave() {}, onClose() {},
+  };
+  const edit = renderToStaticMarkup(createElement(WaypointsDialog, { ...props, initialWaypoint: point }));
+  assert.match(edit, /<button type="button">Remove waypoint<\/button>/);
+  const unavailable = renderToStaticMarkup(createElement(WaypointsDialog, {
+    ...props, initialWaypoint: point, saveAvailable: false,
+  }));
+  assert.match(unavailable, /<button type="button" disabled="">Remove waypoint<\/button>/);
+  const create = renderToStaticMarkup(createElement(WaypointsDialog, { ...props, initialPosition: point }));
+  assert.doesNotMatch(create, /Remove waypoint/);
 });
 
 test('route navigation advances once per fresh fix and completes only after its final waypoint', () => {
@@ -380,12 +452,17 @@ test('active route navigation offers Edit route beside Stop navigation, unlike w
       onStopNavigation() {},
     };
     const route = renderToStaticMarkup(createElement(ChartView, {
-      ...props, routeProgress: 'Trip: waypoint 1 of 2', onEditActiveRoute() {},
+      ...props, routeProgress: 'Trip (60.040 NM): waypoint 1 of 2',
+      activeRouteWaypointNumbers: [1, 2], onEditActiveRoute() {},
     }));
     assert.match(route, /class="navigation-actions"><button[^>]*>Stop navigation<\/button><button[^>]*>Edit route<\/button>/);
+    assert.match(route, /Trip \(60\.040 NM\): waypoint 1 of 2/);
+    assert.match(route, /Next waypoint: unavailable/);
+    assert.match(route, /To end: unavailable/);
     const waypoint = renderToStaticMarkup(createElement(ChartView, props));
     assert.match(waypoint, /Stop navigation/);
     assert.doesNotMatch(waypoint, /Edit route/);
+    assert.doesNotMatch(waypoint, /To end:/);
   } finally {
     if (previous === undefined) delete globalThis.document;
     else globalThis.document = previous;
