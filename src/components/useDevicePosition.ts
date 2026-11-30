@@ -2,9 +2,19 @@ import { Geolocation } from '@capacitor/geolocation';
 import { useEffect, useState } from 'react';
 import { MAX_POSITION_AGE, validPosition, type ChartPosition } from '../chart/position';
 
+export const GPS_UPDATE_INTERVAL_MS = 2_000;
+
+interface GpsDiagnostics {
+  receivedAt: number;
+  intervalMs?: number;
+  fixAgeMs?: number;
+  result: 'accepted' | 'invalid' | 'error';
+}
+
 export function useDevicePosition(enabled: boolean) {
   const [position, setPosition] = useState<ChartPosition>();
   const [error, setError] = useState<string>();
+  const [diagnostics, setDiagnostics] = useState<GpsDiagnostics>();
   const [foreground, setForeground] = useState(!document.hidden);
 
   useEffect(() => {
@@ -16,6 +26,7 @@ export function useDevicePosition(enabled: boolean) {
   useEffect(() => {
     let cancelled = false;
     let watchId: string | undefined;
+    let previousCallbackTime: number | undefined;
     if (!enabled || !foreground) return;
 
     const clearWatch = (id: string) => {
@@ -24,10 +35,15 @@ export function useDevicePosition(enabled: boolean) {
       });
     };
     void Geolocation.watchPosition(
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 30_000 },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 30_000, interval: GPS_UPDATE_INTERVAL_MS, minimumUpdateInterval: GPS_UPDATE_INTERVAL_MS },
       (fix, failure) => {
         if (cancelled) return;
+        const receivedAt = Date.now();
+        const callbackTime = performance.now();
+        const intervalMs = previousCallbackTime === undefined ? undefined : callbackTime - previousCallbackTime;
+        previousCallbackTime = callbackTime;
         if (failure || !fix) {
+          setDiagnostics({ receivedAt, intervalMs, result: 'error' });
           setPosition(undefined);
           setError(`Location unavailable: ${failure?.message ?? 'No position received.'}`);
           return;
@@ -44,7 +60,14 @@ export function useDevicePosition(enabled: boolean) {
             fix.coords.heading >= 0 && fix.coords.heading < 360
             ? fix.coords.heading : undefined,
         };
-        if (!validPosition(next)) {
+        const valid = validPosition(next, receivedAt);
+        setDiagnostics({
+          receivedAt,
+          intervalMs,
+          fixAgeMs: Number.isFinite(next.timestamp) ? receivedAt - next.timestamp : undefined,
+          result: valid ? 'accepted' : 'invalid',
+        });
+        if (!valid) {
           setPosition(undefined);
           setError('Location unavailable: the position is invalid or out of date.');
           return;
@@ -68,8 +91,9 @@ export function useDevicePosition(enabled: boolean) {
       if (watchId !== undefined) clearWatch(watchId);
       setPosition(undefined);
       setError(undefined);
+      setDiagnostics(undefined);
     };
   }, [enabled, foreground]);
 
-  return { position, error, foreground };
+  return { position, error, foreground, diagnostics };
 }

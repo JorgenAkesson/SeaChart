@@ -68,6 +68,17 @@ export default function App() {
   const [zoomSettingsReady, setZoomSettingsReady] = useState(false);
   const [zoomSettingsError, setZoomSettingsError] = useState<string>();
   const [zoomSettingsOpen, setZoomSettingsOpen] = useState(false);
+  const [zoomPanel, setZoomPanel] = useState<{ show: boolean; error?: string }>(() => {
+    try {
+      const saved = localStorage.getItem('seachart.showZoomPanel');
+      if (saved !== null && saved !== 'true' && saved !== 'false') {
+        throw new Error('Saved setting is invalid.');
+      }
+      return { show: saved !== 'false' };
+    } catch (e) {
+      return { show: true, error: `Cannot restore zoom debug panel setting: ${e instanceof Error ? e.message : String(e)}. The panel is shown by default.` };
+    }
+  });
   const [waypoints, setWaypoints] = useState<WaypointStore>({ nextNumber: 1, points: [] });
   const [waypointsReady, setWaypointsReady] = useState(false);
   const [waypointsError, setWaypointsError] = useState<string>();
@@ -242,6 +253,7 @@ export default function App() {
         {storageReady && zoomSettingsReady ? (
           <ChartView ref={chartViewRef} layers={layers} onLayersChange={updateLayers} onLayerError={handleLayerError}
             positionMode={positionMode} onPositionModeChange={setPositionMode} zoomVisibility={zoomVisibility}
+            showZoomPanel={zoomPanel.show}
             onMapViewError={setMapViewError}
             navigationTarget={navigationTarget}
             onStopNavigation={() => selectNavigation(undefined)}
@@ -265,18 +277,29 @@ export default function App() {
             ))}
           </div>
         )}
-        {(storageError || zoomSettingsError || waypointsError || mapViewError) && (
+        {(storageError || zoomSettingsError || waypointsError || mapViewError || zoomPanel.error) && (
           <div className="storage-error" role="alert">
             {storageError && <div>{storageError}</div>}
             {zoomSettingsError && <div>{zoomSettingsError}</div>}
             {waypointsError && <div>{waypointsError}</div>}
             {mapViewError && <div>{mapViewError}</div>}
+            {zoomPanel.error && <div>{zoomPanel.error}</div>}
           </div>
         )}
       </main>
 
       <SideMenu
         open={menuOpen}
+        showZoomPanel={zoomPanel.show}
+        zoomPanelError={zoomPanel.error}
+        onShowZoomPanelChange={(show) => {
+          try {
+            localStorage.setItem('seachart.showZoomPanel', String(show));
+            setZoomPanel({ show });
+          } catch (e) {
+            setZoomPanel((current) => ({ ...current, error: `Cannot save zoom debug panel setting: ${e instanceof Error ? e.message : String(e)}. The setting was not changed.` }));
+          }
+        }}
         waypointsReady={waypointsReady}
         waypoints={waypoints.points}
         navigationNumber={navigationSelection?.number}

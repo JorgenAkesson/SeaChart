@@ -17,6 +17,9 @@ interface SideMenuProps {
   onRemoveCharts: (ids: string[]) => void;
   onSetChartEnabled: (id: string, enabled: boolean) => void;
   onZoomSettings: () => void;
+  showZoomPanel: boolean;
+  zoomPanelError?: string;
+  onShowZoomPanelChange: (show: boolean) => void;
   waypoints: Waypoint[];
   navigationNumber?: number;
   onFindWaypoint: (point: Waypoint) => string | undefined;
@@ -37,6 +40,9 @@ export function SideMenu({
   onRemoveCharts,
   onSetChartEnabled,
   onZoomSettings,
+  showZoomPanel,
+  zoomPanelError,
+  onShowZoomPanelChange,
   waypoints,
   navigationNumber,
   onFindWaypoint,
@@ -118,6 +124,17 @@ export function SideMenu({
           </span>{" "}
           Chart visibility by zoom…
         </button>
+        <label className="menu-item menu-debug-toggle">
+          <input
+            type="checkbox"
+            checked={showZoomPanel}
+            onChange={(event) => onShowZoomPanelChange(event.target.checked)}
+          />
+          Show zoom debug panel
+        </label>
+        {zoomPanelError && (
+          <p className="menu-setting-error" role="alert">{zoomPanelError}</p>
+        )}
         {waypointsReady && (
           <details className="menu-chart-list">
             <summary>Waypoints ({waypoints.length})</summary>

@@ -2,6 +2,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 let server;
 let position;
@@ -13,6 +15,8 @@ let chartFiles;
 let georef;
 let waypoints;
 let mapViewStorage;
+let ChartView;
+let App;
 
 before(async () => {
   server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
@@ -24,6 +28,8 @@ before(async () => {
   georef = await server.ssrLoadModule('/src/chart/georef.ts');
   waypoints = await server.ssrLoadModule('/src/chart/waypoints.ts');
   mapViewStorage = await server.ssrLoadModule('/src/chart/mapViewStorage.ts');
+  ({ ChartView } = await server.ssrLoadModule('/src/components/ChartView.tsx'));
+  ({ default: App } = await server.ssrLoadModule('/src/App.tsx'));
 });
 
 after(async () => {
@@ -62,6 +68,53 @@ function layer(datum, visible = true, refs = [
 ]) {
   return { visible, chart: { kap: { datum, refs } } };
 }
+
+test('zoom debug setting hides the panel without hiding other chart controls', () => {
+  const props = {
+    layers: [{ id: '1', visible: true, chart: catalogChart('A') }],
+    zoomVisibility: zoomVisibility.DEFAULT_ZOOM_VISIBILITY,
+    positionMode: 'off',
+    waypoints: [],
+  };
+  const previous = globalThis.document;
+  try {
+    globalThis.document = { hidden: false };
+    const shown = renderToStaticMarkup(createElement(ChartView, { ...props, showZoomPanel: true }));
+    const hidden = renderToStaticMarkup(createElement(ChartView, { ...props, showZoomPanel: false }));
+    const tracking = renderToStaticMarkup(createElement(ChartView, { ...props, positionMode: 'device', showZoomPanel: true }));
+    assert.match(shown, /aria-label="Map zoom"/);
+    assert.match(shown, /class="chart-gps-dot"/);
+    assert.doesNotMatch(shown, /Waiting for GPS callback/);
+    assert.match(tracking, /Waiting for GPS callback/);
+    assert.doesNotMatch(hidden, /aria-label="Map zoom"/);
+    assert.doesNotMatch(hidden, /class="chart-gps-dot"/);
+    assert.match(hidden, /aria-label="Zoom in"/);
+    assert.match(hidden, /chart-scale-container/);
+  } finally {
+    globalThis.document = previous;
+  }
+});
+
+test('zoom debug setting restores its saved value and reports invalid or unavailable storage', () => {
+  const previous = globalThis.localStorage;
+  try {
+    for (const [saved, checked] of [[null, true], ['true', true], ['false', false]]) {
+      globalThis.localStorage = { getItem: () => saved };
+      const markup = renderToStaticMarkup(createElement(App));
+      const input = markup.match(/<input type="checkbox"[^>]*\/>/)?.[0];
+      assert.ok(input);
+      assert.equal(input.includes('checked=""'), checked);
+    }
+    for (const getItem of [() => 'invalid', () => { throw new Error('Storage unavailable'); }]) {
+      globalThis.localStorage = { getItem };
+      const markup = renderToStaticMarkup(createElement(App));
+      assert.match(markup, /Cannot restore zoom debug panel setting/);
+      assert.match(markup, /checked=""/);
+    }
+  } finally {
+    globalThis.localStorage = previous;
+  }
+});
 
 test('only visible georeferenced WGS84 charts permit a position overlay', () => {
   assert.equal(position.positionChartError([layer('WGS 84'), layer('NAD27', false)]), undefined);
@@ -117,7 +170,7 @@ test('waypoint line uses the short date-line crossing and hides with stale fixes
     translate: (...args) => operations.push(['translate', ...args]),
     rotate: (...args) => operations.push(['rotate', ...args]),
     fill() {},
-    measureText: () => ({ width: 100 }),
+    measureText: () => ({ width: 60 }),
     strokeText() { operations.push(['outline', this.strokeStyle, this.lineWidth]); },
     fillText(...args) { operations.push(['label', ...args, this.font, this.textBaseline]); },
   };
@@ -139,10 +192,14 @@ test('waypoint line uses the short date-line crossing and hides with stale fixes
   try {
     viewport.draw();
     assert.ok(Math.abs(operations.find((op) => op[0] === 'move')[1] - 50) < 1e-8);
-    assert.ok(Math.abs(operations.find((op) => op[0] === 'line')[1] - 150) < 1e-8);
+    const moves = operations.filter((op) => op[0] === 'move');
+    const lines = operations.filter((op) => op[0] === 'line');
+    assert.ok(Math.abs(lines[0][1] - 66) < 1e-8);
+    assert.ok(Math.abs(moves[1][1] - 134) < 1e-8);
+    assert.ok(Math.abs(lines[1][1] - 150) < 1e-8);
     const firstLabel = operations.find((op) => op[0] === 'label');
     assert.equal(firstLabel[1], '90°T · 60.041 NM');
-    assert.deepEqual(firstLabel.slice(2), [0, 0, '12px sans-serif', 'middle']);
+    assert.deepEqual(firstLabel.slice(2), [0, 0, '14px sans-serif', 'middle']);
     assert.deepEqual(operations.filter((op) => op[0] === 'outline'), [
       ['outline', '#fff', 2.5], ['outline', '#9b006b', 0.15],
     ]);
@@ -158,10 +215,19 @@ test('waypoint line uses the short date-line crossing and hides with stale fixes
     assert.ok(anchor && anchor[1] >= 0 && anchor[1] <= 200, 'label stays on the visible section when both endpoints are off screen');
     operations.length = 0;
     viewport.view = { scale: 100, ox: -17_900, oy: 100 };
-    viewport.setNavigationTarget({ latitude: 0.5, longitude: 179, number: 1, name: 'Target' });
+    viewport.setPosition(fix);
+    viewport.setNavigationTarget({ latitude: -0.5, longitude: -179.5, number: 1, name: 'Target' });
     viewport.draw();
     const rotation = operations.find((op) => op[0] === 'rotate')[1];
     assert.ok(rotation > 0 && rotation < Math.PI / 2, 'label follows the line while remaining upright');
+    const diagonalAnchor = operations.find((op) => op[0] === 'translate');
+    const diagonalEnds = [operations.find((op) => op[0] === 'line'), operations.filter((op) => op[0] === 'move')[1]];
+    assert.ok(diagonalEnds.every((point) => Math.hypot(point[1] - diagonalAnchor[1], point[2] - diagonalAnchor[2]) >= 34 - 1e-8));
+    operations.length = 0;
+    viewport.setNavigationTarget({ latitude: 0, longitude: 179.6, number: 1, name: 'Target' });
+    viewport.draw();
+    assert.equal(operations.filter((op) => op[0] === 'line').length, 0, 'short lines do not cross the label');
+    assert.ok(operations.some((op) => op[0] === 'label'));
     operations.length = 0;
     viewport.setPosition({ ...fix, timestamp: Date.now() - 31_000 });
     viewport.draw();
@@ -184,7 +250,7 @@ test('distance measurement follows the GPS fix, coexists with navigation and hid
     lineTo(...args) { operations.push(['line', ...args]); },
     arc() { operations.push(['marker']); }, translate() {}, rotate() {}, fill() {},
     measureText: () => ({ width: 60 }), strokeText() {},
-    fillText(text) { operations.push(['label', text, this.fillStyle]); },
+    fillText(text) { operations.push(['label', text, this.fillStyle, this.font]); },
   };
   const viewport = makeViewport();
   viewport.canvas = { width: 400, height: 400, getContext: () => ctx };
@@ -209,10 +275,10 @@ test('distance measurement follows the GPS fix, coexists with navigation and hid
     operations.length = 0;
     viewport.setPosition(fix);
     viewport.draw();
-    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '60.041 NM' && op[2] === '#006f76'));
+    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '60.041 NM' && op[2] === '#006f76' && op[3] === '14px sans-serif'));
     assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '90°T · 60.041 NM'));
     const lines = operations.filter((op) => op[0] === 'line');
-    assert.ok(lines.every((op) => Math.abs(op[1] - 150) < 1e-8));
+    assert.deepEqual(lines.map((op) => Math.round(op[1])), [66, 150, 66, 150]);
     operations.length = 0;
     viewport.setPosition({ ...fix, longitude: 179.4 });
     viewport.draw();

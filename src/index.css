@@ -468,6 +468,33 @@ button {
   accent-color: var(--navy);
 }
 
+.chart-zoom-details {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-gps-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.chart-gps-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #8799a8;
+}
+
+.chart-gps-diagnostics {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
 .chart-nm-scale {
   display: grid;
   gap: 3px;
@@ -495,18 +522,36 @@ button {
   font-size: 12px;
 }
 
-.chart-status {
+.chart-bottom-status {
   position: absolute;
   left: 12px;
+  right: 80px;
   bottom: calc(12px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.chart-status,
+.chart-scale-container {
   background: rgba(255, 255, 255, 0.9);
   border-radius: 8px;
   padding: 6px 12px;
+  color: var(--navy);
+}
+
+.chart-status {
   font-family: ui-monospace, 'Roboto Mono', Consolas, monospace;
   font-size: 15px;
-  color: var(--navy);
   white-space: pre;
-  pointer-events: none;
+}
+
+@media (max-width: 600px) {
+  .chart-zoom {
+    bottom: calc(100px + env(safe-area-inset-bottom));
+  }
 }
 
 .crosshair {
@@ -582,6 +627,22 @@ button {
   font-size: 17px;
   color: var(--text);
   flex-shrink: 0;
+}
+
+.menu-debug-toggle {
+  cursor: pointer;
+}
+
+.menu-debug-toggle input {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: var(--navy);
+}
+
+.menu-setting-error {
+  margin: 0 20px 12px;
+  color: #b00020;
 }
 
 .menu-chart-list {

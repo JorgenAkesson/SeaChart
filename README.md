@@ -62,6 +62,13 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Charts without a 1–4 character prefix followed by a name stay hidden at every
     zoom level while these rules are enabled.
     Manually hidden charts stay hidden.
+  - **Show zoom debug panel** – show or hide the zoom slider and its Zoom and Vertical readouts.
+    The setting is saved between app restarts and is enabled by default. The other zoom controls
+    and the distance scale remain available. A dot beside the Vertical readout briefly flashes
+    green for each valid device GPS position update; simulated demo updates do not flash it.
+    While device tracking is active, the panel also shows the requested interval, last raw
+    callback time and result, callback gap, and fix age when received. These diagnostics stay
+    on the device and reset when tracking stops.
   - **Charts** – expand the collapsed list in the menu to remove individual charts by name.
     The on/off switch shows each chart's enabled state; click to toggle it. Disabled charts stay loaded but are
     never shown, regardless of zoom. This choice is saved and matches the chart-list visibility checkbox.
@@ -89,7 +96,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
   - Pinch / drag (touch), mouse wheel / drag (desktop), double-tap to zoom in, plus **+ − ⤢** buttons
     (⤢ fits all visible charts).
   - A zoom slider and numeric multiplier stay synchronized with all zoom controls.
-    A distance scale bar below the slider shows nautical miles (1 NM = 1852 m), adjusted
+    A distance scale bar at the bottom beside the view-centre position shows nautical miles (1 NM = 1852 m), adjusted
     for zoom and Mercator latitude at the map centre. It updates on pan and resize too.
     The scale is approximate and requires all visible charts to be georeferenced.
     The current **Vertical … NM** span is also displayed; this span controls chart filtering.
@@ -101,7 +108,8 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     centers the chart on a current position within the visible charts' bounds. A simple boat
     marks the position (blue for device GPS, orange and labeled DEMO for simulation); its centre
     identifies the position. The coordinates and reported accuracy update without automatically
-    following the device.
+    following the device. On Android the app requests a new fix every two seconds while in the
+    foreground. Actual updates depend on the device and GPS signal, and frequent updates use battery.
     The bow points along the course over ground (clockwise from true north), not the device's
     compass direction. When GPS speed or course is unavailable, or the device is stationary,
     a position dot is shown instead. The demo supplies its sailing course continuously.

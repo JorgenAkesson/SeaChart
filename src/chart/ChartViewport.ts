@@ -601,23 +601,35 @@ function drawNavigationLine(ctx: CanvasRenderingContext2D, start: Point, end: Po
   const dy = end.y - start.y;
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
-  ctx.setLineDash([8, 5]);
-  ctx.beginPath();
-  ctx.moveTo(start.x, start.y);
-  ctx.lineTo(end.x, end.y);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.font = '12px sans-serif';
+  ctx.font = '14px sans-serif';
   let angle = Math.atan2(dy, dx);
   if (angle > Math.PI / 2) angle -= Math.PI;
   else if (angle < -Math.PI / 2) angle += Math.PI;
   const halfWidth = ctx.measureText(label).width / 2;
   const cosine = Math.abs(Math.cos(angle));
   const sine = Math.abs(Math.sin(angle));
-  const range = visibleLineRange(start, end, size, cosine * halfWidth + sine * 7 + 2, sine * halfWidth + cosine * 7 + 2) ?? visible;
+  const range = visibleLineRange(start, end, size, cosine * halfWidth + sine * 8 + 2, sine * halfWidth + cosine * 8 + 2) ?? visible;
   const middle = (range.first + range.last) / 2;
+  const length = Math.hypot(dx, dy);
+  if (length > 0) {
+    const gap = (halfWidth + 4) / length;
+    const before = middle - gap;
+    const after = middle + gap;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.setLineDash([8, 5]);
+    ctx.beginPath();
+    if (before > 0) {
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(start.x + Math.min(before, 1) * dx, start.y + Math.min(before, 1) * dy);
+    }
+    if (after < 1) {
+      ctx.moveTo(start.x + Math.max(after, 0) * dx, start.y + Math.max(after, 0) * dy);
+      ctx.lineTo(end.x, end.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
   ctx.translate(start.x + middle * dx, start.y + middle * dy);
   ctx.rotate(angle);
   ctx.textAlign = 'center';
