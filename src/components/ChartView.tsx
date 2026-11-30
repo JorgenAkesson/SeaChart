@@ -45,6 +45,8 @@ interface ChartViewProps {
   onLayersChange: (layers: LayerSpec[]) => void;
   onLayerError: (id: string, message: string) => void;
   positionMode: PositionMode;
+  followGps: boolean;
+  headsUp: boolean;
   zoomVisibility: ZoomVisibilitySettings;
   showZoomPanel: boolean;
   waypoints: Waypoint[];
@@ -82,6 +84,8 @@ export function ChartView({
   onLayersChange,
   onLayerError,
   positionMode,
+  followGps = false,
+  headsUp = false,
   zoomVisibility,
   showZoomPanel,
   waypoints,
@@ -399,6 +403,10 @@ export function ChartView({
       onArrive(navigationTarget, currentFix);
     }
   }, [navigationTarget, navigation, currentFix, onArrive]);
+
+  useEffect(() => {
+    viewportRef.current?.setPositionView(followGps, headsUp);
+  }, [followGps, headsUp]);
 
   useEffect(() => {
     setPositionInBounds(

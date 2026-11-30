@@ -14,6 +14,11 @@ interface SideMenuProps {
   gpsEnabled: boolean;
   gpsError?: string;
   onGpsEnabledChange: (enabled: boolean) => void;
+  followGps: boolean;
+  headsUp: boolean;
+  positionViewError?: string;
+  onFollowGpsChange: (enabled: boolean) => void;
+  onHeadsUpChange: (enabled: boolean) => void;
   charts: {
     id: string;
     title: string;
@@ -52,6 +57,11 @@ export function SideMenu({
   gpsEnabled,
   gpsError,
   onGpsEnabledChange,
+  followGps = false,
+  headsUp = false,
+  positionViewError,
+  onFollowGpsChange,
+  onHeadsUpChange,
   charts,
   onRemoveCharts,
   onSetChartEnabled,
@@ -149,6 +159,15 @@ export function SideMenu({
             {gpsError}
           </p>
         )}
+        <label className="menu-item menu-debug-toggle">
+          <input type="checkbox" checked={followGps} onChange={(event) => onFollowGpsChange(event.target.checked)} />
+          Center map on GPS position
+        </label>
+        <label className="menu-item menu-debug-toggle">
+          <input type="checkbox" checked={headsUp} onChange={(event) => onHeadsUpChange(event.target.checked)} />
+          Heads up (GPS direction up)
+        </label>
+        {positionViewError && <p className="menu-setting-error" role="alert">{positionViewError}</p>}
         <button className="menu-item" onClick={onZoomSettings}>
           <span className="menu-icon" aria-hidden="true">
             ≣

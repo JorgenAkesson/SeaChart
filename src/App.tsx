@@ -77,6 +77,28 @@ export default function App() {
     }
   });
   const [demoActive, setDemoActive] = useState(false);
+  const [positionView, setPositionView] = useState<{ followGps: boolean; headsUp: boolean; error?: string }>(() => {
+    try {
+      const saved = localStorage.getItem('seachart.positionView');
+      if (saved === null) return { followGps: false, headsUp: false };
+      const value: unknown = JSON.parse(saved);
+      if (!value || typeof value !== 'object' ||
+        !('followGps' in value) || typeof value.followGps !== 'boolean' ||
+        !('headsUp' in value) || typeof value.headsUp !== 'boolean') throw new Error('Saved setting is invalid.');
+      return { followGps: value.followGps, headsUp: value.headsUp };
+    } catch (e) {
+      return { followGps: false, headsUp: false, error: `Cannot restore GPS view settings: ${e instanceof Error ? e.message : String(e)}. Automatic centering and heads up are disabled by default.` };
+    }
+  });
+  const changePositionView = (key: 'followGps' | 'headsUp', enabled: boolean) => {
+    const next = { followGps: positionView.followGps, headsUp: positionView.headsUp, [key]: enabled };
+    try {
+      localStorage.setItem('seachart.positionView', JSON.stringify(next));
+      setPositionView(next);
+    } catch (e) {
+      setPositionView((current) => ({ ...current, error: `Cannot save GPS view settings: ${e instanceof Error ? e.message : String(e)}. The setting was not changed.` }));
+    }
+  };
   const positionMode: PositionMode = demoActive ? 'demo' : gpsSetting.enabled ? 'device' : 'off';
   const [zoomVisibility, setZoomVisibility] = useState<ZoomVisibilitySettings>(DEFAULT_ZOOM_VISIBILITY);
   const [zoomSettingsReady, setZoomSettingsReady] = useState(false);
@@ -333,6 +355,7 @@ export default function App() {
         {storageReady && zoomSettingsReady ? (
           <ChartView ref={chartViewRef} layers={layers} onLayersChange={updateLayers} onLayerError={handleLayerError}
             positionMode={positionMode} zoomVisibility={zoomVisibility}
+            followGps={positionView.followGps} headsUp={positionView.headsUp}
             showZoomPanel={zoomPanel.show}
             onMapViewError={setMapViewError}
             navigationTarget={navigationTarget}
@@ -403,7 +426,7 @@ export default function App() {
             ))}
           </div>
         )}
-        {(storageError || zoomSettingsError || waypointsError || mapViewError || zoomPanel.error || gpsSetting.error || movement.error) && (
+        {(storageError || zoomSettingsError || waypointsError || mapViewError || zoomPanel.error || gpsSetting.error || positionView.error || movement.error) && (
           <div className="storage-error" role="alert">
             {storageError && <div>{storageError}</div>}
             {zoomSettingsError && <div>{zoomSettingsError}</div>}
@@ -411,6 +434,7 @@ export default function App() {
             {mapViewError && <div>{mapViewError}</div>}
             {zoomPanel.error && <div>{zoomPanel.error}</div>}
             {gpsSetting.error && <div>{gpsSetting.error}</div>}
+            {positionView.error && <div>{positionView.error}</div>}
             {movement.error && <div>{movement.error}</div>}
           </div>
         )}
@@ -421,6 +445,11 @@ export default function App() {
         open={menuOpen}
         gpsEnabled={gpsSetting.enabled}
         gpsError={gpsSetting.error}
+        followGps={positionView.followGps}
+        headsUp={positionView.headsUp}
+        positionViewError={positionView.error}
+        onFollowGpsChange={(enabled) => changePositionView('followGps', enabled)}
+        onHeadsUpChange={(enabled) => changePositionView('headsUp', enabled)}
         onGpsEnabledChange={(enabled) => {
           try {
             localStorage.setItem('seachart.gpsEnabled', String(enabled));

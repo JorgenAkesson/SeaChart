@@ -58,6 +58,8 @@ function makeViewport() {
   viewport.routePathNumbers = [];
   viewport.tracks = [];
   viewport.tileCache = { beginFrame() {}, endFrame() {}, dispose() {} };
+  viewport.rotation = 0;
+  viewport.pointers = new Map();
   return viewport;
 }
 
@@ -508,6 +510,162 @@ test('GPS defaults on, restores its disabled setting and reports invalid or unav
     }
   } finally {
     globalThis.localStorage = previous;
+  }
+});
+
+test('GPS view settings default off, restore independently and report invalid storage', () => {
+  const previous = globalThis.localStorage;
+  try {
+    for (const [saved, follow, heads] of [
+      [null, false, false],
+      [JSON.stringify({ followGps: true, headsUp: false }), true, false],
+      [JSON.stringify({ followGps: false, headsUp: true }), false, true],
+    ]) {
+      globalThis.localStorage = { getItem: key => key === 'seachart.positionView' ? saved : null };
+      const markup = renderToStaticMarkup(createElement(App));
+      for (const [label, expected] of [['Center map on GPS position', follow], ['Heads up \\(GPS direction up\\)', heads]]) {
+        const input = markup.match(new RegExp(`<input type="checkbox"[^>]*\\/>${label}`))?.[0];
+        assert.ok(input);
+        assert.equal(input.includes('checked=""'), expected);
+      }
+    }
+    for (const saved of ['invalid', '{"followGps":true}', '{"followGps":"true","headsUp":false}']) {
+      globalThis.localStorage = { getItem: key => key === 'seachart.positionView' ? saved : null };
+      assert.match(renderToStaticMarkup(createElement(App)), /Cannot restore GPS view settings/);
+    }
+    globalThis.localStorage = { getItem() { throw new Error('Storage unavailable'); } };
+    assert.match(renderToStaticMarkup(createElement(App)), /Cannot restore GPS view settings/);
+  } finally {
+    globalThis.localStorage = previous;
+  }
+});
+
+test('GPS follow recentres only on new fixes and heads up retains the last valid course', () => {
+  const viewport = makeViewport();
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.size = { w: 400, h: 300 };
+  viewport.view = { scale: 100, ox: 200, oy: 150 };
+  viewport.layers = [{
+    visible: true, geo: true, density: 100, chart: layer('WGS84').chart,
+    bounds: { x0: -2, x1: 2, y0: -2, y1: 2 },
+  }];
+  viewport.requestDraw = () => {};
+  const fix = { latitude: 0.1, longitude: 0.2, accuracy: 3, timestamp: Date.now(), course: 90 };
+  viewport.setPosition(fix);
+  assert.equal(viewport.view.ox, 200, 'default view does not follow');
+  viewport.setPositionView(true, true);
+  assert.equal(viewport.rotation, -Math.PI / 2);
+  let center = viewport.getMapView().center;
+  assert.ok(Math.abs(center.x - fix.longitude) < 1e-10);
+  assert.equal(viewport.view.scale, 100);
+  viewport.panBy(25, 30);
+  const panned = { ...viewport.view };
+  viewport.setPosition(fix);
+  assert.deepEqual(viewport.view, panned, 'redraws with the same fix preserve manual panning');
+  viewport.pointers.set(1, { x: 100, y: 100 });
+  viewport.setPosition({ ...fix, course: 180 });
+  assert.deepEqual(viewport.view, panned, 'GPS updates do not shift an active gesture');
+  assert.equal(viewport.rotation, -Math.PI / 2);
+  viewport.pointers.clear();
+  viewport.setPosition({ ...fix, longitude: 4, course: undefined });
+  center = viewport.getMapView().center;
+  assert.ok(Math.abs(center.x - 4) < 1e-10, 'follow also works beyond chart bounds');
+  assert.equal(viewport.rotation, -Math.PI, 'the course received during the gesture is retained');
+  const followed = { ...viewport.view };
+  viewport.setPosition({ ...fix, longitude: 1, course: 180, timestamp: Date.now() - 31_000 });
+  assert.deepEqual(viewport.view, followed);
+  assert.equal(viewport.rotation, -Math.PI);
+  viewport.setPosition(undefined);
+  assert.equal(viewport.rotation, -Math.PI);
+  viewport.setPositionView(false, true);
+  viewport.setPosition({ ...fix, course: 270 });
+  assert.deepEqual(viewport.view, followed, 'heading mode does not imply following');
+  assert.equal(viewport.rotation, -3 * Math.PI / 2);
+  viewport.setPosition({ ...fix, course: NaN });
+  assert.equal(viewport.rotation, -3 * Math.PI / 2);
+  viewport.setPositionView(false, false);
+  assert.equal(viewport.rotation, 0);
+});
+
+test('rotated map selection, panning, zoom anchors and waypoint dragging agree across the date line', () => {
+  const viewport = makeViewport();
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.size = { w: 400, h: 300 };
+  viewport.canvas = { getBoundingClientRect: () => ({ left: 10, top: 20 }) };
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: 175, x1: 185, y0: -5, y1: 5 },
+  }];
+  viewport.requestDraw = () => {};
+  const waypoint = { number: 1, name: 'Across', latitude: 0, longitude: -179.5 };
+  viewport.waypoints = [waypoint];
+  for (const angle of [-Math.PI / 2, -Math.PI / 4, -3 * Math.PI / 2]) {
+    viewport.view = { scale: 100, ox: 200 - 180 * 100, oy: 150 };
+    viewport.rotation = angle;
+    const world = georef.latLonToWorld(0, 180.5);
+    const point = viewport.worldToScreen(world);
+    assert.equal(viewport.waypointAt(point)?.number, 1);
+    const selected = viewport.waypointPositionAt(point.x + 10, point.y + 20);
+    assert.ok(Math.abs(selected.longitude + 179.5) < 1e-9);
+    assert.ok(Math.abs(selected.latitude) < 1e-9);
+    viewport.zoomAt(1.5, point.x, point.y);
+    let projected = viewport.worldToScreen(world);
+    assert.ok(Math.hypot(projected.x - point.x, projected.y - point.y) < 1e-8);
+    viewport.panBy(20, -15);
+    projected = viewport.worldToScreen(world);
+    assert.ok(Math.hypot(projected.x - point.x - 20, projected.y - point.y + 15) < 1e-8);
+    viewport.waypointDrag = { waypoint, start: projected, origin: world, position: waypoint };
+    viewport.moveHeldWaypoint({ x: projected.x + 30, y: projected.y + 20 });
+    const moved = viewport.positionWorld(viewport.waypointDrag.position);
+    const screen = viewport.worldToScreen(moved);
+    assert.ok(Math.hypot(screen.x - projected.x - 30, screen.y - projected.y - 20) < 1e-8);
+    viewport.waypointDrag = undefined;
+  }
+  const y = georef.latLonToWorld(60, 0).y;
+  const eastWestNm = georef.verticalMapSpanNm(y - 1, y + 1, Math.PI / 2);
+  assert.ok(Math.abs(eastWestNm - Math.PI / 180 * 6_371_008.8 / 1852) < 1e-8);
+});
+
+test('heads-up drawing rotates chart layers, tracks, routes, prediction and boat together', () => {
+  const operations = [];
+  const ctx = {
+    setTransform() {}, fillRect() {}, save() {}, restore() {}, setLineDash() {},
+    beginPath() {}, closePath() {}, stroke() {}, fill() {}, arc() {}, translate() {},
+    measureText: () => ({ width: 20 }), strokeText() {}, fillText() {},
+    moveTo: (x, y) => operations.push(['move', x, y]),
+    lineTo: (x, y) => operations.push(['line', x, y]),
+    rotate: angle => operations.push(['rotate', angle]),
+  };
+  const viewport = makeViewport();
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.size = { w: 400, h: 300 };
+  viewport.canvas = { width: 800, height: 600, getContext: () => ctx };
+  viewport.view = { scale: 100, ox: 200, oy: 150 };
+  let chartRotation;
+  viewport.layers = [{
+    visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: -2, x1: 2, y0: -2, y1: 2 },
+    draw(_ctx, view) { chartRotation = view.rotation; return true; },
+  }];
+  viewport.requestDraw = () => {};
+  viewport.waypoints = [0, 1].map((longitude, index) => ({ number: index + 1, name: 'P', latitude: 0, longitude }));
+  viewport.routePathNumbers = [1, 2];
+  viewport.tracks = [{ source: 'device', points: viewport.waypoints }];
+  viewport.setPosition({ latitude: 0, longitude: 0, accuracy: 3, timestamp: Date.now(), course: 90, speed: 2 });
+  viewport.setPositionView(true, true);
+  const previous = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  try {
+    viewport.draw();
+    assert.equal(chartRotation, -Math.PI / 2);
+    assert.deepEqual(operations.filter(op => op[0] === 'move').slice(0, 3), [
+      ['move', 200, 150], ['move', 200, 150], ['move', 200, 150],
+    ]);
+    assert.ok(operations.filter(op => op[0] === 'line').slice(0, 3).every(op => Math.abs(op[1] - 200) < 1e-8 && op[2] < 150));
+    assert.equal(operations.filter(op => op[0] === 'rotate').at(-1)[1], 0, 'boat points up');
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
   }
 });
 

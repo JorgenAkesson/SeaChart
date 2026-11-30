@@ -15,6 +15,16 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     does not use GPS permission, replaces device tracking while active, and is not saved across
     app restarts. Stopping it resumes device tracking if **Enable GPS** is on in Settings.
     The route is illustrative only, not a navigable route.
+  - **Center map on GPS position** follows each current GPS/demo fix, keeping the boat at the
+    map centre without changing zoom, including outside chart coverage. Dragging remains available;
+    the next position update recentres the map. Active map gestures finish before GPS view
+    changes resume on a subsequent update.
+  - **Heads up (GPS direction up)** rotates charts, routes, tracks and markers so GPS course over
+    ground points upwards. Touch selection, waypoint dragging and zoom use the rotated map.
+    Labels and controls remain readable. Without a valid course, the last valid direction is kept;
+    before the first valid course the map is north-up. This uses GPS movement direction, not a compass.
+    Both view settings are independent, saved across restarts and off by default. Without a current
+    compatible GPS/demo fix the map does not automatically centre; disabling heads up restores north-up.
   - **Waypoints** – expand the menu section to view saved waypoints, edit their names and
     latitude/longitude in decimal degrees, or delete them. Search by name or number, select
     individual results or all filtered results, and delete selected points. Changing the

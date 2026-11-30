@@ -57,12 +57,18 @@ export const worldToLatLon = (x: number, y: number) => ({
   lon: ((((x + 180) % 360) + 360) % 360) - 180,
 });
 
-/** North-south distance along a meridian, between the viewport's top and bottom edges. */
-export function verticalMapSpanNm(topY: number, bottomY: number): number | undefined {
-  if (!Number.isFinite(topY) || !Number.isFinite(bottomY)) return undefined;
-  const top = worldToLatLon(0, topY).lat;
-  const bottom = worldToLatLon(0, bottomY).lat;
-  const nm = Math.abs(top - bottom) * Math.PI / 180 * 6_371_008.8 / 1852;
+/** Ground distance along the screen's vertical centreline, including map rotation. */
+export function verticalMapSpanNm(topY: number, bottomY: number, rotation = 0): number | undefined {
+  if (!Number.isFinite(topY) || !Number.isFinite(bottomY) || !Number.isFinite(rotation)) return undefined;
+  const center = (topY + bottomY) / 2;
+  const span = Math.abs(bottomY - topY);
+  const cosine = Math.abs(Math.cos(rotation));
+  const top = worldToLatLon(0, center - span * cosine / 2).lat;
+  const bottom = worldToLatLon(0, center + span * cosine / 2).lat;
+  const degrees = cosine > 1e-6
+    ? Math.abs(top - bottom) / cosine
+    : span * Math.cos(worldToLatLon(0, center).lat * Math.PI / 180);
+  const nm = degrees * Math.PI / 180 * 6_371_008.8 / 1852;
   return nm > 0 && Number.isFinite(nm) ? nm : undefined;
 }
 

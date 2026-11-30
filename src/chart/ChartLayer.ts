@@ -19,11 +19,25 @@ export interface LayerSpec {
   visible: boolean;
 }
 
-/** Maps world coordinates to CSS pixels: screen = offset + world * scale. */
+/** Scales/translates world coordinates, then rotates around the screen centre. */
 export interface ViewTransform {
   scale: number;
   ox: number;
   oy: number;
+  rotation?: number;
+}
+
+export function viewToDevice(view: ViewTransform, width: number, height: number, dpr: number): Affine {
+  const c = Math.cos(view.rotation ?? 0);
+  const s = Math.sin(view.rotation ?? 0);
+  const x = view.ox * dpr - width / 2;
+  const y = view.oy * dpr - height / 2;
+  const k = view.scale * dpr;
+  return {
+    a: k * c, b: k * s, c: -k * s, d: k * c,
+    e: width / 2 + c * x - s * y,
+    f: height / 2 + s * x + c * y,
+  };
 }
 
 export interface Bounds {
@@ -135,14 +149,16 @@ export class ChartLayer {
   /** Draws the layer; returns false if another frame is needed to complete it. */
   draw(ctx: CanvasRenderingContext2D, view: ViewTransform, dpr: number, priority: number): boolean {
     if (!this.visible || !this.renderer) return true;
-    const k = view.scale * dpr;
-    const toDevice: Affine = { a: k, b: 0, c: 0, d: k, e: view.ox * dpr, f: view.oy * dpr };
-
-    // Skip charts outside the view.
     const { width, height } = ctx.canvas;
+    const toDevice = viewToDevice(view, width, height, dpr);
+
+    // Test all rotated corners, not just the north-up bounds.
     const b = this.bounds;
-    if (b.x1 * k + toDevice.e < 0 || b.x0 * k + toDevice.e > width) return true;
-    if (b.y1 * k + toDevice.f < 0 || b.y0 * k + toDevice.f > height) return true;
+    const projected = boundsOf([
+      applyAffine(toDevice, b.x0, b.y0), applyAffine(toDevice, b.x1, b.y0),
+      applyAffine(toDevice, b.x0, b.y1), applyAffine(toDevice, b.x1, b.y1),
+    ]);
+    if (projected.x1 < 0 || projected.x0 > width || projected.y1 < 0 || projected.y0 > height) return true;
 
     ctx.save();
     if (this.clip) {

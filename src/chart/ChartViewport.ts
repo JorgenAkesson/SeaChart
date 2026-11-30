@@ -1,7 +1,7 @@
-import { ChartLayer, unionBounds, type Bounds, type LayerSpec, type ViewTransform } from './ChartLayer';
+import { ChartLayer, unionBounds, viewToDevice, type Bounds, type LayerSpec, type ViewTransform } from './ChartLayer';
 import { SEA_COLOR } from './ChartRenderer';
 import { ChartTileCache } from './ChartTileCache';
-import { latLonToWorld, nauticalScaleBar, unwrapLon, verticalMapSpanNm, worldToLatLon, type NauticalScaleBar } from './georef';
+import { applyAffine, latLonToWorld, nauticalScaleBar, unwrapLon, verticalMapSpanNm, worldToLatLon, type NauticalScaleBar } from './georef';
 import { formatNavigationLine, positionChartError, predictPosition, validPosition, waypointNavigation, type ChartPosition } from './position';
 import { validWaypointPosition, type Waypoint, type WaypointPosition } from './waypoints';
 import { chartAllowedAtSpan, DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './zoomVisibility';
@@ -58,6 +58,10 @@ export class ChartViewport {
   private focusPoint: Point | undefined;
   private position: ChartPosition | undefined;
   private simulatedPosition = false;
+  private followGps = false;
+  private headsUp = false;
+  private lastCourse: number | undefined;
+  private rotation = 0;
   private waypoints: Waypoint[] = [];
   private routeWaypointNumbers: number[] = [];
   private routePathNumbers: number[] = [];
@@ -262,10 +266,9 @@ export class ChartViewport {
   private moveHeldWaypoint(point: Point) {
     const drag = this.waypointDrag;
     if (!drag || !this.view) return;
-    const coordinate = worldToLatLon(
-      drag.origin.x + (point.x - drag.start.x) / this.view.scale,
-      drag.origin.y + (point.y - drag.start.y) / this.view.scale,
-    );
+    const start = this.screenToWorld(drag.start);
+    const end = this.screenToWorld(point);
+    const coordinate = worldToLatLon(drag.origin.x + end.x - start.x, drag.origin.y + end.y - start.y);
     const position = { latitude: coordinate.lat, longitude: coordinate.lon };
     if (!validWaypointPosition(position)) {
       this.cancelTap();
@@ -283,8 +286,7 @@ export class ChartViewport {
     let bestDistance = WAYPOINT_TAP_RADIUS;
     for (const waypoint of this.waypoints) {
       const world = this.positionWorld(waypoint);
-      const x = world.x * this.view.scale + this.view.ox;
-      const y = world.y * this.view.scale + this.view.oy;
+      const { x, y } = this.worldToScreen(world);
       if (x < 0 || x > this.size.w || y < 0 || y > this.size.h) continue;
       const distance = Math.hypot(point.x - x, point.y - y);
       if (distance <= bestDistance) {
@@ -299,10 +301,8 @@ export class ChartViewport {
     const error = positionChartError(this.visibleLayers);
     if (!this.view || error) throw new Error(error ?? 'Open a georeferenced WGS84 chart to add a waypoint.');
     const rect = this.canvas.getBoundingClientRect();
-    const coordinate = worldToLatLon(
-      (clientX - rect.left - this.view.ox) / this.view.scale,
-      (clientY - rect.top - this.view.oy) / this.view.scale,
-    );
+    const world = this.screenToWorld({ x: clientX - rect.left, y: clientY - rect.top });
+    const coordinate = worldToLatLon(world.x, world.y);
     const point = { latitude: coordinate.lat, longitude: coordinate.lon };
     if (!validWaypointPosition(point)) throw new Error('This map position is outside the supported coordinate range.');
     return point;
@@ -316,19 +316,64 @@ export class ChartViewport {
 
   private get verticalNm(): number | undefined {
     if (!this.view || !this.layers.length || !this.layers.every((layer) => layer.geo)) return undefined;
-    return verticalMapSpanNm(-this.view.oy / this.view.scale, (this.size.h - this.view.oy) / this.view.scale);
+    return verticalMapSpanNm(-this.view.oy / this.view.scale, (this.size.h - this.view.oy) / this.view.scale, this.rotation);
+  }
+
+  setPositionView(followGps: boolean, headsUp: boolean) {
+    this.followGps = followGps;
+    this.headsUp = headsUp;
+    this.updatePositionView(true);
   }
 
   setPosition(position: ChartPosition | undefined, simulated = false): boolean {
+    const updated = position !== this.position;
     this.position = position;
     this.simulatedPosition = simulated;
+    this.updatePositionView(updated);
     this.requestDraw();
     return position ? this.positionInBounds(position) : false;
   }
 
+  private updatePositionView(center: boolean) {
+    const compatible = !positionChartError(this.visibleLayers);
+    const fix = this.position;
+    const valid = fix && validPosition(fix) && compatible;
+    if (valid && fix.course !== undefined && Number.isFinite(fix.course) && fix.course >= 0 && fix.course < 360) {
+      this.lastCourse = fix.course;
+    }
+    // Keep an active pan, pinch or waypoint drag in one stable screen coordinate system.
+    if (this.pointers.size > 0) return;
+    const rotation = this.headsUp ? -(this.lastCourse ?? 0) * Math.PI / 180 : 0;
+    if (rotation !== this.rotation) {
+      this.cancelTap();
+      this.rotation = rotation;
+    }
+    if (center && this.followGps && valid) this.centerPosition();
+    this.requestDraw();
+  }
+
+  private worldToScreen(point: Point): Point {
+    return applyAffine(viewToDevice({ ...this.view!, rotation: this.rotation }, this.size.w, this.size.h, 1), point.x, point.y);
+  }
+
+  private unrotateScreen(point: Point): Point {
+    const c = Math.cos(this.rotation);
+    const s = Math.sin(this.rotation);
+    const x = point.x - this.size.w / 2;
+    const y = point.y - this.size.h / 2;
+    return { x: this.size.w / 2 + c * x + s * y, y: this.size.h / 2 - s * x + c * y };
+  }
+
+  private screenToWorld(point: Point): Point {
+    const unrotated = this.unrotateScreen(point);
+    return { x: (unrotated.x - this.view!.ox) / this.view!.scale, y: (unrotated.y - this.view!.oy) / this.view!.scale };
+  }
+
   centerPosition() {
-    if (!this.position || !validPosition(this.position) || !this.view || !this.positionInBounds(this.position)) return;
+    if (!this.position || !validPosition(this.position) || !this.view ||
+      (!this.followGps && !this.positionInBounds(this.position))) return;
     const point = this.positionWorld(this.position);
+    if (this.followGps) this.focusPoint = point;
     this.setView({
       ...this.view,
       ox: this.size.w / 2 - point.x * this.view.scale,
@@ -417,7 +462,7 @@ export class ChartViewport {
     let complete = true;
     const visibleLayers = this.visibleLayers;
     for (const [index, layer] of visibleLayers.entries()) {
-      if (!layer.draw(ctx, view, dpr, visibleLayers.length - index)) complete = false;
+      if (!layer.draw(ctx, { ...view, rotation: this.rotation }, dpr, visibleLayers.length - index)) complete = false;
     }
     this.tileCache.endFrame();
     const compatible = !positionChartError(visibleLayers);
@@ -436,8 +481,7 @@ export class ChartViewport {
         for (const [index, point] of track.points.entries()) {
           longitude = unwrapLon(point.longitude, longitude);
           const world = latLonToWorld(point.latitude, longitude);
-          const x = world.x * view.scale + view.ox;
-          const y = world.y * view.scale + view.oy;
+          const { x, y } = this.worldToScreen(world);
           if (index === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
           if (track.points.length === 1) {
@@ -469,8 +513,7 @@ export class ChartViewport {
         const point = this.waypointDrag?.waypoint.number === number ? this.waypointDrag.position : waypoint;
         longitude = unwrapLon(point.longitude, longitude);
         const world = latLonToWorld(point.latitude, longitude);
-        const x = world.x * view.scale + view.ox;
-        const y = world.y * view.scale + view.oy;
+        const { x, y } = this.worldToScreen(world);
         if (connected) ctx.lineTo(x, y);
         else ctx.moveTo(x, y);
         connected = true;
@@ -483,8 +526,7 @@ export class ChartViewport {
       const end = latLonToWorld(this.navigationTarget.latitude, unwrapLon(this.navigationTarget.longitude, start.x));
       const reading = waypointNavigation(this.position, this.navigationTarget);
       if (reading) drawNavigationLine(ctx,
-        { x: start.x * view.scale + view.ox, y: start.y * view.scale + view.oy },
-        { x: end.x * view.scale + view.ox, y: end.y * view.scale + view.oy },
+        this.worldToScreen(start), this.worldToScreen(end),
         this.size, dpr, formatNavigationLine(reading));
     }
     if (this.distanceTarget && compatible) {
@@ -494,12 +536,10 @@ export class ChartViewport {
         const end = latLonToWorld(this.distanceTarget.latitude, unwrapLon(this.distanceTarget.longitude, start.x));
         const reading = waypointNavigation(this.position, this.distanceTarget);
         if (reading) drawNavigationLine(ctx,
-          { x: start.x * view.scale + view.ox, y: start.y * view.scale + view.oy },
-          { x: end.x * view.scale + view.ox, y: end.y * view.scale + view.oy },
+          this.worldToScreen(start), this.worldToScreen(end),
           this.size, dpr, `${reading.distanceNm.toFixed(3)} NM`, '#006f76');
       }
-      const x = target.x * view.scale + view.ox;
-      const y = target.y * view.scale + view.oy;
+      const { x, y } = this.worldToScreen(target);
       if (x >= 0 && x <= this.size.w && y >= 0 && y <= this.size.h) {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
@@ -517,18 +557,19 @@ export class ChartViewport {
       for (const waypoint of this.waypoints) {
         const drag = this.waypointDrag?.waypoint.number === waypoint.number ? this.waypointDrag : undefined;
         const point = this.positionWorld(drag?.position ?? waypoint);
-        const x = point.x * view.scale + view.ox;
-        const y = point.y * view.scale + view.oy;
+        const { x, y } = this.worldToScreen(point);
         if (x >= 0 && x <= this.size.w && y >= 0 && y <= this.size.h) {
           const routeIndex = this.routeWaypointNumbers.indexOf(waypoint.number);
           drawWaypoint(ctx, x, y, dpr, waypoint, routeIndex < 0 ? undefined : routeIndex + 1, !!drag);
         }
       }
     }
-    if (this.position && validPosition(this.position) && this.positionInBounds(this.position)) {
+    if (this.position && validPosition(this.position) &&
+      (this.positionInBounds(this.position) || (this.followGps && compatible))) {
       const point = this.positionWorld(this.position);
-      const x = (point.x * view.scale + view.ox) * dpr;
-      const y = (point.y * view.scale + view.oy) * dpr;
+      const screen = this.worldToScreen(point);
+      const x = screen.x * dpr;
+      const y = screen.y * dpr;
       const fix = this.position;
       const markers = [5, 15, 30, 60].flatMap((minutes) => {
         const predicted = predictPosition(fix, minutes * 60);
@@ -536,15 +577,15 @@ export class ChartViewport {
       });
       if (markers.length === 4 && fix.speed !== undefined) {
         const longitudeOffset = point.x - this.position.longitude;
-        const toScreen = (p: Point) => ({
-          x: (p.x + longitudeOffset) * view.scale + view.ox,
-          y: p.y * view.scale + view.oy,
-        });
+        const toScreen = (p: Point) => this.worldToScreen({ x: p.x + longitudeOffset, y: p.y });
         drawCourseLine(ctx, { x: x / dpr, y: y / dpr },
           markers.map((marker) => ({ ...marker, point: toScreen(marker.point) })),
           fix.speed * 3600 / 1852, dpr, this.simulatedPosition);
       }
-      drawPositionIcon(ctx, x, y, dpr, this.simulatedPosition, this.position.course);
+      const course = this.position.course;
+      const screenCourse = course !== undefined && Number.isFinite(course) && course >= 0 && course < 360
+        ? ((course + this.rotation * 180 / Math.PI) % 360 + 360) % 360 : undefined;
+      drawPositionIcon(ctx, x, y, dpr, this.simulatedPosition, screenCourse);
     }
     if (!complete) this.requestDraw();
     const [min, max] = this.scaleLimits();
@@ -598,6 +639,9 @@ export class ChartViewport {
   private zoomAt(factor: number, px: number, py: number) {
     const v = this.view;
     if (!v) return;
+    const anchor = this.unrotateScreen({ x: px, y: py });
+    px = anchor.x;
+    py = anchor.y;
     const [min, max] = this.scaleLimits();
     const scale = Math.min(max, Math.max(min, v.scale * factor));
     const k = scale / v.scale;
@@ -606,7 +650,9 @@ export class ChartViewport {
 
   private panBy(dx: number, dy: number) {
     const v = this.view;
-    if (v) this.setView({ ...v, ox: v.ox + dx, oy: v.oy + dy });
+    const c = Math.cos(this.rotation);
+    const s = Math.sin(this.rotation);
+    if (v) this.setView({ ...v, ox: v.ox + c * dx + s * dy, oy: v.oy - s * dx + c * dy });
   }
 
   private localPoint(e: MouseEvent): Point {

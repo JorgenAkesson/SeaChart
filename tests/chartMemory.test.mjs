@@ -229,6 +229,9 @@ test('hidden and off-screen charts do not request decoding, and on-screen charts
   chart.draw(ctx, { scale: 1, ox: 0, oy: 0 }, 1, 0);
   assert.ok(requests.length > 0);
   assert.ok(requests.every(args => args[0] === 'chart' && args[2] === 40 && args[3] === 35));
+  requests.length = 0;
+  chart.draw(ctx, { scale: 1, ox: 105, oy: 40, rotation: Math.PI / 4 }, 1, 0);
+  assert.ok(requests.length > 0, 'a rotated chart corner inside the view must not be culled');
   chart.destroy();
   assert.deepEqual(removed, ['chart']);
 });
