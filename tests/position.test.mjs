@@ -156,6 +156,7 @@ test('waypoint navigation calculates true rhumb bearing and NM, including the da
   assert.ok(position.waypointNavigation(fix, { latitude: thresholdDegrees * 0.999, longitude: 0 }, now).distanceNm < position.WAYPOINT_ARRIVAL_NM);
   assert.ok(position.waypointNavigation(fix, { latitude: thresholdDegrees * 1.001, longitude: 0 }, now).distanceNm > position.WAYPOINT_ARRIVAL_NM);
   assert.equal(position.waypointNavigation(fix, fix, now).bearing, undefined);
+  assert.equal(position.formatNavigationLine({ bearing: undefined, distanceNm: 0 }), '— 0.000 NM');
   assert.equal(position.waypointNavigation({ ...fix, timestamp: now - 30_001 }, fix, now), undefined);
   assert.equal(position.waypointNavigation(fix, { latitude: 90, longitude: 0 }, now), undefined);
 });
@@ -198,7 +199,7 @@ test('waypoint line uses the short date-line crossing and hides with stale fixes
     assert.ok(Math.abs(moves[1][1] - 134) < 1e-8);
     assert.ok(Math.abs(lines[1][1] - 150) < 1e-8);
     const firstLabel = operations.find((op) => op[0] === 'label');
-    assert.equal(firstLabel[1], '90°T · 60.041 NM');
+    assert.equal(firstLabel[1], '90°T 60.041 NM');
     assert.deepEqual(firstLabel.slice(2), [0, 0, '14px sans-serif', 'middle']);
     assert.deepEqual(operations.filter((op) => op[0] === 'outline'), [
       ['outline', '#fff', 2.5], ['outline', '#9b006b', 0.15],
@@ -207,7 +208,7 @@ test('waypoint line uses the short date-line crossing and hides with stale fixes
     operations.length = 0;
     viewport.setPosition({ ...fix, longitude: 179.4 });
     viewport.draw();
-    assert.equal(operations.find((op) => op[0] === 'label')[1], '90°T · 66.045 NM');
+    assert.equal(operations.find((op) => op[0] === 'label')[1], '90°T 66.045 NM');
     operations.length = 0;
     viewport.view = { ...viewport.view, scale: 400, ox: -71_900 };
     viewport.draw();
@@ -276,7 +277,7 @@ test('distance measurement follows the GPS fix, coexists with navigation and hid
     viewport.setPosition(fix);
     viewport.draw();
     assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '60.041 NM' && op[2] === '#006f76' && op[3] === '14px sans-serif'));
-    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '90°T · 60.041 NM'));
+    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '90°T 60.041 NM'));
     const lines = operations.filter((op) => op[0] === 'line');
     assert.deepEqual(lines.map((op) => Math.round(op[1])), [66, 150, 66, 150]);
     operations.length = 0;
@@ -287,7 +288,7 @@ test('distance measurement follows the GPS fix, coexists with navigation and hid
     viewport.setDistanceTarget(undefined);
     viewport.draw();
     assert.equal(operations.some((op) => op[0] === 'label' && op[2] === '#006f76'), false);
-    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '90°T · 66.045 NM'));
+    assert.ok(operations.some((op) => op[0] === 'label' && op[1] === '90°T 66.045 NM'));
   } finally {
     if (oldWindow === undefined) delete globalThis.window;
     else globalThis.window = oldWindow;

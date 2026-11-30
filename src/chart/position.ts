@@ -33,7 +33,7 @@ export function formatNavigation(reading: NavigationReading): string {
 }
 
 export function formatNavigationLine(reading: NavigationReading): string {
-  return `${formatBearing(reading.bearing)}${reading.bearing === undefined ? '' : 'T'} · ${reading.distanceNm.toFixed(3)} NM`;
+  return `${formatBearing(reading.bearing)}${reading.bearing === undefined ? '' : 'T'} ${reading.distanceNm.toFixed(3)} NM`;
 }
 
 /** Distance and constant true bearing along the shortest rhumb line. */

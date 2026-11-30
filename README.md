@@ -29,7 +29,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Failed saves are reported and do not change the stored list or map. If saved waypoint
     data cannot be loaded, changes are disabled to avoid overwriting it.
     **Navigate** selects one waypoint and displays a dashed line labeled with the true rhumb-line
-    bearing and distance from the current position (for example, `3°T · 2.705 NM`, where `T`
+    bearing and distance from the current position (for example, `3°T 2.705 NM`, where `T`
     means true). In the create or edit dialog, **Save and navigate** saves the waypoint before
     starting navigation. A failed save leaves the dialog open and does not change navigation.
     Start location tracking or demo GPS separately; without
