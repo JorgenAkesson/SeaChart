@@ -1,4 +1,4 @@
-# SeaChart By Jörgen Åkesson 3
+# SeaChart By Jörgen Åkesson
 
 Android tablet app for viewing sea charts, built with **React + TypeScript (Vite)** and packaged for Android with **Capacitor**.
 
@@ -125,32 +125,32 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
 
 ## Project layout
 
-| Path | Purpose |
-| --- | --- |
-| `src/App.tsx` | App shell: top bar, menu, dialog, chart layer stack |
-| `src/components/SideMenu.tsx` | Drawer menu |
-| `src/components/DownloadDialog.tsx` | URL input dialog |
-| `src/components/ChartView.tsx` | Canvas chart area, controls, chart list and info panels |
-| `src/chart/chartFile.ts` | Open/download a chart file, format detection |
-| `src/chart/chartStorage.ts` | Save and restore chart layers in local IndexedDB storage |
-| `src/chart/mapViewStorage.ts` | Save and restore map centre and magnification in local storage |
-| `src/chart/zoomVisibility.ts` | CHT/NA-prefix-length visibility by vertical NM span and settings validation |
-| `src/components/ZoomVisibilityDialog.tsx` | Configure and save zoom visibility thresholds |
-| `src/chart/waypoints.ts` | Waypoint data, validation and permanent numbering |
-| `src/components/WaypointsDialog.tsx` | Create and edit saved waypoints |
-| `src/chart/position.ts` | Validate GPS fixes and chart compatibility |
-| `src/chart/demoPosition.ts` | Generate a fictional sailing position near Varberg |
-| `src/components/useDevicePosition.ts` | Opt-in foreground device location tracking |
-| `src/components/useDemoPosition.ts` | Start and stop demo position updates |
-| `src/chart/bsb/bsbCatalog.ts` | `.BSB` chart catalog parser (chart info and KAP panel list) |
-| `src/chart/kap/kapHeader.ts` | KAP text header parser (shared record helpers) |
-| `src/chart/kap/kapDecoder.ts` | KAP raster decoder (RLE rows, index table, NO1) and overview builder |
-| `src/chart/kap/kapWorker.ts` | Web Worker that runs the decoder |
-| `src/chart/georef.ts` | Affine helpers, world (Mercator) ↔ lat/lon, pixel → world fit from `REF` points |
-| `src/chart/ChartLayer.ts` | One chart in the stack: decoding, placement, `PLY` border clipping |
-| `src/chart/ChartRenderer.ts` | Tiled canvas renderer for one chart |
-| `src/chart/ChartViewport.ts` | Layer stack, canvas sizing, pan/zoom gestures, draw loop |
-| `android/` | Capacitor-generated native Android project |
+| Path                                      | Purpose                                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------------- |
+| `src/App.tsx`                             | App shell: top bar, menu, dialog, chart layer stack                             |
+| `src/components/SideMenu.tsx`             | Drawer menu                                                                     |
+| `src/components/DownloadDialog.tsx`       | URL input dialog                                                                |
+| `src/components/ChartView.tsx`            | Canvas chart area, controls, chart list and info panels                         |
+| `src/chart/chartFile.ts`                  | Open/download a chart file, format detection                                    |
+| `src/chart/chartStorage.ts`               | Save and restore chart layers in local IndexedDB storage                        |
+| `src/chart/mapViewStorage.ts`             | Save and restore map centre and magnification in local storage                  |
+| `src/chart/zoomVisibility.ts`             | CHT/NA-prefix-length visibility by vertical NM span and settings validation     |
+| `src/components/ZoomVisibilityDialog.tsx` | Configure and save zoom visibility thresholds                                   |
+| `src/chart/waypoints.ts`                  | Waypoint data, validation and permanent numbering                               |
+| `src/components/WaypointsDialog.tsx`      | Create and edit saved waypoints                                                 |
+| `src/chart/position.ts`                   | Validate GPS fixes and chart compatibility                                      |
+| `src/chart/demoPosition.ts`               | Generate a fictional sailing position near Varberg                              |
+| `src/components/useDevicePosition.ts`     | Opt-in foreground device location tracking                                      |
+| `src/components/useDemoPosition.ts`       | Start and stop demo position updates                                            |
+| `src/chart/bsb/bsbCatalog.ts`             | `.BSB` chart catalog parser (chart info and KAP panel list)                     |
+| `src/chart/kap/kapHeader.ts`              | KAP text header parser (shared record helpers)                                  |
+| `src/chart/kap/kapDecoder.ts`             | KAP raster decoder (RLE rows, index table, NO1) and overview builder            |
+| `src/chart/kap/kapWorker.ts`              | Web Worker that runs the decoder                                                |
+| `src/chart/georef.ts`                     | Affine helpers, world (Mercator) ↔ lat/lon, pixel → world fit from `REF` points |
+| `src/chart/ChartLayer.ts`                 | One chart in the stack: decoding, placement, `PLY` border clipping              |
+| `src/chart/ChartRenderer.ts`              | Tiled canvas renderer for one chart                                             |
+| `src/chart/ChartViewport.ts`              | Layer stack, canvas sizing, pan/zoom gestures, draw loop                        |
+| `android/`                                | Capacitor-generated native Android project                                      |
 
 ## Development
 
