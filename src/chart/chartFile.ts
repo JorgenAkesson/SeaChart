@@ -41,40 +41,6 @@ export function loadChartFile(fileName: string, raw: Uint8Array): ChartFile {
   return { fileName, sizeBytes: raw.length, format: 'unknown', data: raw };
 }
 
-async function fetchChartFile(url: string): Promise<ChartFile> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`);
-  const data = new Uint8Array(await response.arrayBuffer());
-  const fileName = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'chart');
-  return loadChartFile(fileName, data);
-}
-
-/**
- * Downloads a chart file. For a .BSB catalog, the KAP panels it lists are downloaded from the
- * same location too (file name case varies between servers, so a few spellings are tried).
- * Panels that can't be downloaded are left out; `matchCatalogs` reports them as missing.
- */
-export async function downloadChartFiles(url: string): Promise<ChartFile[]> {
-  const first = await fetchChartFile(url);
-  if (!first.bsb) return [first];
-  const panels = await Promise.all(
-    first.bsb.panels.map(async (panel) => {
-      const name = panel.fileName.split(/[\\/]/).pop()!;
-      const variants = [...new Set([name, name.toUpperCase(), name.toLowerCase()])];
-      for (const variant of variants) {
-        try {
-          const file = await fetchChartFile(new URL(encodeURIComponent(variant), url).href);
-          if (file.format === 'kap') return { ...file, fileName: name };
-        } catch {
-          // Try the next spelling.
-        }
-      }
-      return undefined;
-    }),
-  );
-  return [first, ...panels.filter((p) => p !== undefined)];
-}
-
 /**
  * Links .BSB catalogs to their KAP panels among `files` and `loaded` (charts that are already
  * shown). Returns the files without the catalogs (KAP panels get `catalog` set), the loaded

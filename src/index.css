@@ -52,10 +52,16 @@ button {
 }
 
 .top-bar-subtitle {
-  opacity: 0.8;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  opacity: 0.8;
+}
+
+.settings-button {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .icon-button {
@@ -101,6 +107,7 @@ button {
 
 /* Chart view */
 .chart-view {
+  --chart-readout-background: rgba(255, 255, 255, 0.82);
   position: absolute;
   inset: 0;
   background: var(--sea);
@@ -162,11 +169,17 @@ button {
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--chart-readout-background);
   border-radius: 12px;
   padding: 20px 28px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
   max-width: 520px;
+}
+
+.chart-overlay > p {
+  background: var(--chart-readout-background);
+  border-radius: 8px;
+  padding: 8px 12px;
 }
 
 .chart-message.error {
@@ -316,7 +329,7 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: rgba(255, 255, 255, 0.94);
+  background: var(--chart-readout-background);
   border-radius: 20px;
   padding: 6px 14px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
@@ -409,14 +422,25 @@ button {
   opacity: 0.45;
 }
 
-.location-status {
+.location-status-group {
   position: absolute;
   left: 12px;
   top: 12px;
   max-width: calc(100% - 104px);
   max-height: 45%;
   overflow: auto;
-  background: rgba(255, 255, 255, 0.94);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.location-status,
+.motion-status {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: var(--chart-readout-background);
   border-radius: 8px;
   padding: 8px 12px;
   color: var(--navy);
@@ -470,7 +494,7 @@ button {
   width: min(220px, calc(100% - 104px));
   padding: 6px 12px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.94);
+  background: var(--chart-readout-background);
   color: var(--navy);
   font-size: 14px;
 }
@@ -550,10 +574,11 @@ button {
 
 .chart-status,
 .chart-scale-container {
-  background: transparent;
+  background: var(--chart-readout-background);
   border-radius: 8px;
   padding: 6px 12px;
   color: var(--navy);
+  font-weight: normal;
 }
 
 .chart-status {
@@ -569,7 +594,7 @@ button {
 }
 
 .platform-android {
-  --chart-bottom-bar-height: 76px;
+  --chart-bottom-bar-height: 96px;
 }
 
 .platform-android .chart-bottom-status {
@@ -587,8 +612,7 @@ button {
 
 .platform-android .chart-status,
 .platform-android .chart-scale-container {
-  padding: 0;
-  background: transparent;
+  padding: 2px 4px;
 }
 
 .platform-android .chart-status {
@@ -656,6 +680,16 @@ button {
   transform: translateX(0);
   visibility: visible;
   box-shadow: 2px 0 12px rgba(0, 0, 0, 0.3);
+}
+
+.settings-menu {
+  left: auto;
+  right: 0;
+  transform: translateX(100%);
+}
+
+.settings-menu.open {
+  box-shadow: -2px 0 12px rgba(0, 0, 0, 0.3);
 }
 
 .side-menu-header {

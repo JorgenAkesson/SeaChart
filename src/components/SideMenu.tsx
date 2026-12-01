@@ -6,11 +6,12 @@ import { RoutesSettings } from "./RoutesSettings";
 
 interface SideMenuProps {
   open: boolean;
+  settingsOpen: boolean;
   onClose: () => void;
-  onDownload: () => void;
+  onCloseSettings: () => void;
   onOpenLocal: () => void;
   demoActive: boolean;
-  onToggleDemo: () => void;
+  onDemoActiveChange: (enabled: boolean) => void;
   gpsEnabled: boolean;
   gpsError?: string;
   onGpsEnabledChange: (enabled: boolean) => void;
@@ -19,6 +20,11 @@ interface SideMenuProps {
   positionViewError?: string;
   onFollowGpsChange: (enabled: boolean) => void;
   onHeadsUpChange: (enabled: boolean) => void;
+  showGpsPosition: boolean;
+  showGpsMotion: boolean;
+  gpsDisplayError?: string;
+  onShowGpsPositionChange: (show: boolean) => void;
+  onShowGpsMotionChange: (show: boolean) => void;
   charts: {
     id: string;
     title: string;
@@ -49,11 +55,12 @@ interface SideMenuProps {
 
 export function SideMenu({
   open,
+  settingsOpen,
   onClose,
-  onDownload,
+  onCloseSettings,
   onOpenLocal,
   demoActive,
-  onToggleDemo,
+  onDemoActiveChange,
   gpsEnabled,
   gpsError,
   onGpsEnabledChange,
@@ -62,6 +69,11 @@ export function SideMenu({
   positionViewError,
   onFollowGpsChange,
   onHeadsUpChange,
+  showGpsPosition = true,
+  showGpsMotion = true,
+  gpsDisplayError,
+  onShowGpsPositionChange,
+  onShowGpsMotionChange,
   charts,
   onRemoveCharts,
   onSetChartEnabled,
@@ -139,13 +151,17 @@ export function SideMenu({
 
   return (
     <>
-      <div className={`scrim ${open ? "visible" : ""}`} onClick={onClose} />
-      <nav className={`side-menu ${open ? "open" : ""}`} aria-hidden={!open}>
-        <div className="side-menu-header">SeaChart</div>
-        <button className="menu-item" onClick={onToggleDemo}>
-          <span className="menu-icon">⌖</span>{" "}
-          {demoActive ? "Stop demo GPS" : "Start demo GPS (Varberg)"}
-        </button>
+      <div className={`scrim ${open || settingsOpen ? "visible" : ""}`} onClick={settingsOpen ? onCloseSettings : onClose} />
+      <nav id="settings-menu" aria-label="Settings" className={`side-menu settings-menu ${settingsOpen ? "open" : ""}`} aria-hidden={!settingsOpen}>
+        <div className="side-menu-header">Settings</div>
+        <label className="menu-item menu-debug-toggle">
+          <input
+            type="checkbox"
+            checked={demoActive}
+            onChange={(event) => onDemoActiveChange(event.target.checked)}
+          />
+          Enable demo GPS (Varberg)
+        </label>
         <label className="menu-item menu-debug-toggle">
           <input
             type="checkbox"
@@ -168,12 +184,15 @@ export function SideMenu({
           Heads up (GPS direction up)
         </label>
         {positionViewError && <p className="menu-setting-error" role="alert">{positionViewError}</p>}
-        <button className="menu-item" onClick={onZoomSettings}>
-          <span className="menu-icon" aria-hidden="true">
-            ≣
-          </span>{" "}
-          Chart visibility by zoom…
-        </button>
+        <label className="menu-item menu-debug-toggle">
+          <input type="checkbox" checked={showGpsPosition} onChange={(event) => onShowGpsPositionChange(event.target.checked)} />
+          Show GPS position
+        </label>
+        <label className="menu-item menu-debug-toggle">
+          <input type="checkbox" checked={showGpsMotion} onChange={(event) => onShowGpsMotionChange(event.target.checked)} />
+          Show GPS speed and course
+        </label>
+        {gpsDisplayError && <p className="menu-setting-error" role="alert">{gpsDisplayError}</p>}
         <label className="menu-item menu-debug-toggle">
           <input
             type="checkbox"
@@ -189,11 +208,17 @@ export function SideMenu({
         )}
         <button className="menu-item" onClick={onOpenLocal}>
           <span className="menu-icon">📂</span> Open chart files…
-        </button>{" "}
-        <button className="menu-item" onClick={onDownload}>
-          <span className="menu-icon">⬇</span> Download sea chart…
+        </button>
+        <button className="menu-item" onClick={onZoomSettings}>
+          <span className="menu-icon" aria-hidden="true">
+            ≣
+          </span>{" "}
+          Chart visibility by zoom…
         </button>
         {movementTrackSettings}
+      </nav>
+      <nav id="main-menu" aria-label="Main menu" className={`side-menu ${open ? "open" : ""}`} aria-hidden={!open}>
+        <div className="side-menu-header">SeaChart</div>
         {waypointsReady && (
           <details className="menu-chart-list">
             <summary>Waypoints ({waypoints.length})</summary>

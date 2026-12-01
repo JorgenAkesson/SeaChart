@@ -16,6 +16,7 @@ let georef;
 let waypoints;
 let mapViewStorage;
 let ChartView;
+let MapScale;
 let App;
 let routes;
 let RoutesSettings;
@@ -24,6 +25,7 @@ let tracks;
 let RouteEditor;
 let TrackSettings;
 let WaypointsDialog;
+let positionFromFix;
 
 before(async () => {
   server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
@@ -35,7 +37,7 @@ before(async () => {
   georef = await server.ssrLoadModule('/src/chart/georef.ts');
   waypoints = await server.ssrLoadModule('/src/chart/waypoints.ts');
   mapViewStorage = await server.ssrLoadModule('/src/chart/mapViewStorage.ts');
-  ({ ChartView } = await server.ssrLoadModule('/src/components/ChartView.tsx'));
+  ({ ChartView, MapScale } = await server.ssrLoadModule('/src/components/ChartView.tsx'));
   ({ default: App } = await server.ssrLoadModule('/src/App.tsx'));
   routes = await server.ssrLoadModule('/src/chart/routes.ts');
   ({ RoutesSettings } = await server.ssrLoadModule('/src/components/RoutesSettings.tsx'));
@@ -44,6 +46,7 @@ before(async () => {
   ({ RouteEditor } = await server.ssrLoadModule('/src/components/RouteEditor.tsx'));
   ({ TrackSettings } = await server.ssrLoadModule('/src/components/TrackSettings.tsx'));
   ({ WaypointsDialog } = await server.ssrLoadModule('/src/components/WaypointsDialog.tsx'));
+  ({ positionFromFix } = await server.ssrLoadModule('/src/components/useDevicePosition.ts'));
 });
 
 after(async () => {
@@ -231,6 +234,28 @@ test('routes appear in an expandable side-menu section like waypoints and charts
   assert.doesNotMatch(html, /role="dialog"|Routes settings/);
 });
 
+test('demo GPS is controlled by an enable checkbox', () => {
+  const render = (demoActive) => renderToStaticMarkup(createElement(SideMenu, {
+    open: true, routesReady: true, routes: [], editingRoute: false, charts: [],
+    waypointsReady: true, waypoints: [], showZoomPanel: false, demoActive,
+    onDemoActiveChange() {},
+  }));
+  assert.match(render(false), /<input type="checkbox"\/>Enable demo GPS \(Varberg\)/);
+  assert.match(render(true), /<input type="checkbox" checked="?"?\/>Enable demo GPS \(Varberg\)/);
+});
+
+test('chart visibility settings appear below the debug panel and above track controls', () => {
+  const html = renderToStaticMarkup(createElement(SideMenu, {
+    open: true, routesReady: true, routes: [], editingRoute: false, charts: [],
+    waypointsReady: true, waypoints: [], showZoomPanel: false, demoActive: false,
+    movementTrackSettings: createElement(TrackSettings, {
+      enabled: false, ready: true, count: 0, async onChange() {}, async onRemoveAll() {},
+    }),
+  }));
+  assert.ok(html.indexOf('Debug panel') < html.indexOf('Chart visibility by zoom'));
+  assert.ok(html.indexOf('Chart visibility by zoom') < html.indexOf('Record tracks'));
+});
+
 test('inline route settings preserve the route-editing guard', () => {
   const html = renderToStaticMarkup(createElement(RoutesSettings, {
     routes: [{ id: 1, name: 'Trip', waypointNumbers: [1] }],
@@ -275,15 +300,36 @@ test('route creation and editing float without blocking map selection and expose
   }
 });
 
-test('track recording is directly below the zoom debug toggle, outside collapsed settings', () => {
+test('settings drawer contains track controls while charts, waypoints and routes stay in the main menu', () => {
   const html = renderToStaticMarkup(createElement(SideMenu, {
-    open: true, routesReady: true, routes: [], editingRoute: false, charts: [],
+    open: true, settingsOpen: false, routesReady: true, routes: [], editingRoute: false,
+    charts: [{ id: '1', title: 'Chart', visible: true }],
     waypointsReady: true, waypoints: [], showZoomPanel: false, demoActive: false,
     movementTrackSettings: createElement(TrackSettings, {
       enabled: false, ready: true, count: 0, async onChange() {}, async onRemoveAll() {},
     }),
   }));
-  assert.match(html, /<input[^>]*\/>Record tracks<\/label><details class="menu-chart-list"><summary>Tracks \(0\)<\/summary>/);
+  const settings = html.match(/<nav id="settings-menu"[\s\S]*?<\/nav>/)?.[0];
+  const main = html.match(/<nav id="main-menu"[\s\S]*?<\/nav>/)?.[0];
+  assert.ok(settings && main);
+  for (const text of ['Enable demo GPS', 'Enable GPS', 'Center map on GPS position', 'Heads up',
+    'Show GPS position', 'Show GPS speed and course', 'Debug panel', 'Open chart files', 'Chart visibility by zoom',
+    'Record tracks', 'Tracks (0)']) {
+    assert.ok(settings.includes(text), text);
+    assert.ok(!main.includes(text), text);
+  }
+  for (const text of ['Waypoints (0)', 'Routes (0)', 'Charts (1)']) {
+    assert.ok(main.includes(text), text);
+    assert.ok(!settings.includes(text), text);
+  }
+  assert.match(settings, /aria-hidden="true"/);
+  assert.match(main, /aria-hidden="false"/);
+  const settingsOpen = renderToStaticMarkup(createElement(SideMenu, {
+    open: false, settingsOpen: true, routesReady: true, routes: [], editingRoute: false, charts: [],
+    waypointsReady: true, waypoints: [], showZoomPanel: false, demoActive: false,
+  }));
+  assert.match(settingsOpen, /id="settings-menu"[^>]*class="side-menu settings-menu open" aria-hidden="false"/);
+  assert.match(settingsOpen, /id="main-menu"[^>]*aria-hidden="true"/);
 });
 
 test('route editor allows saving empty routes but starts only named routes with waypoints', () => {
@@ -460,11 +506,16 @@ test('active route navigation offers Edit route beside Stop navigation, unlike w
     assert.match(route, /class="navigation-actions"><button[^>]*>Stop navigation<\/button><button[^>]*>Edit route<\/button>/);
     assert.match(route, /Trip \(60\.040 NM\): waypoint 1 of 2/);
     assert.match(route, /Next waypoint: unavailable/);
+    assert.match(route, /<div>Course \(COG\): —<\/div><div>Speed \(SOG\): —<\/div>/);
+    assert.doesNotMatch(route, /aria-label="Course and speed"/);
     assert.match(route, /To end: unavailable/);
     const waypoint = renderToStaticMarkup(createElement(ChartView, props));
     assert.match(waypoint, /Stop navigation/);
     assert.doesNotMatch(waypoint, /Edit route/);
     assert.doesNotMatch(waypoint, /To end:/);
+    const hiddenMotion = renderToStaticMarkup(createElement(ChartView, { ...props, showGpsMotion: false }));
+    assert.doesNotMatch(hiddenMotion, /Course \(COG\):|Speed \(SOG\):/);
+    assert.match(hiddenMotion, /Stop navigation/);
   } finally {
     if (previous === undefined) delete globalThis.document;
     else globalThis.document = previous;
@@ -535,6 +586,33 @@ test('GPS view settings default off, restore independently and report invalid st
     }
     globalThis.localStorage = { getItem() { throw new Error('Storage unavailable'); } };
     assert.match(renderToStaticMarkup(createElement(App)), /Cannot restore GPS view settings/);
+  } finally {
+    globalThis.localStorage = previous;
+  }
+});
+
+test('GPS readout visibility defaults on, restores independently and reports invalid storage', () => {
+  const previous = globalThis.localStorage;
+  try {
+    for (const [saved, showPosition, showMotion] of [
+      [null, true, true],
+      [JSON.stringify({ showPosition: false, showMotion: true }), false, true],
+      [JSON.stringify({ showPosition: true, showMotion: false }), true, false],
+    ]) {
+      globalThis.localStorage = { getItem: key => key === 'seachart.gpsDisplay' ? saved : null };
+      const markup = renderToStaticMarkup(createElement(App));
+      for (const [label, expected] of [['Show GPS position', showPosition], ['Show GPS speed and course', showMotion]]) {
+        const input = markup.match(new RegExp(`<input type="checkbox"[^>]*\\/>${label}`))?.[0];
+        assert.ok(input);
+        assert.equal(input.includes('checked=""'), expected);
+      }
+    }
+    for (const saved of ['invalid', '{"showPosition":true}', '{"showPosition":true,"showMotion":"false"}']) {
+      globalThis.localStorage = { getItem: key => key === 'seachart.gpsDisplay' ? saved : null };
+      assert.match(renderToStaticMarkup(createElement(App)), /Cannot restore GPS display settings/);
+    }
+    globalThis.localStorage = { getItem() { throw new Error('Storage unavailable'); } };
+    assert.match(renderToStaticMarkup(createElement(App)), /Cannot restore GPS display settings/);
   } finally {
     globalThis.localStorage = previous;
   }
@@ -686,6 +764,30 @@ test('rejects stale, future and invalid device fixes', () => {
   assert.equal(position.validPosition({ ...fix, latitude: 90 }, now), false);
   assert.equal(position.validPosition({ ...fix, longitude: 181 }, now), false);
   assert.equal(position.validPosition({ ...fix, accuracy: NaN }, now), false);
+});
+
+test('device direction uses course over ground rather than compass heading', () => {
+  const fix = {
+    timestamp: Date.now(),
+    coords: { latitude: 57, longitude: 12, accuracy: 5, speed: 3, course: 90, heading: 180 },
+  };
+  assert.equal(positionFromFix(fix).course, 90);
+  assert.equal(positionFromFix({ ...fix, coords: { ...fix.coords, heading: 270 } }).course, 90);
+  for (const course of [undefined, null, NaN, -1, 360]) {
+    assert.equal(positionFromFix({ ...fix, coords: { ...fix.coords, course } }).course, undefined);
+  }
+  for (const speed of [0, null, NaN, -1]) {
+    assert.equal(positionFromFix({ ...fix, coords: { ...fix.coords, speed } }).course, undefined);
+  }
+});
+
+test('formats GPS course and speed independently, in true degrees and knots', () => {
+  const fix = { latitude: 0, longitude: 0, accuracy: 10, timestamp: Date.now(), course: 359.9, speed: 8 * 1852 / 3600 };
+  assert.deepEqual(position.formatPositionMotion(fix), { heading: '0°T', speed: '8.0 kn' });
+  assert.deepEqual(position.formatPositionMotion({ ...fix, course: undefined, speed: 0 }), { heading: '—', speed: '0.0 kn' });
+  assert.deepEqual(position.formatPositionMotion({ ...fix, course: 90, speed: undefined }), { heading: '90°T', speed: '—' });
+  assert.deepEqual(position.formatPositionMotion({ ...fix, course: NaN, speed: -1 }), { heading: '—', speed: '—' });
+  assert.deepEqual(position.formatPositionMotion(), { heading: '—', speed: '—' });
 });
 
 test('waypoint navigation calculates true rhumb bearing and NM, including the date line and arrival boundary', () => {
@@ -927,6 +1029,17 @@ test('zoom slider sets an absolute multiplier, preserves center and respects sca
   assert.equal(viewport.view.scale, 50);
 });
 
+test('map scale shows equivalent nautical miles above and metres below the line', () => {
+  for (const [nauticalMiles, nmText, meters] of [[1, '1 NM', '1852 m'], [0.1, '0.1 NM', '185.2 m'], [0.0001, '0.0001 NM', '0.1852 m']]) {
+    const html = renderToStaticMarkup(createElement(MapScale, { scaleBar: { width: 100, nauticalMiles } }));
+    assert.ok(html.includes(`<span>0</span><span>${nmText}</span>`));
+    assert.ok(html.includes(`<span>0</span><span>${meters}</span>`));
+    assert.ok(html.indexOf(`<span>${nmText}</span>`) < html.indexOf('chart-nm-scale-line'));
+    assert.ok(html.indexOf('chart-nm-scale-line') < html.indexOf(`<span>${meters}</span>`));
+    assert.ok(html.includes(`aria-label="Map scale: ${nauticalMiles} nautical miles, ${parseFloat(meters)} metres at map centre"`));
+  }
+});
+
 test('NM scale measures local ground distance and accounts for zoom and Mercator latitude', () => {
   for (const latitude of [0, 57.105, 60, -60]) {
     const y = georef.latLonToWorld(latitude, 12).y;
@@ -1051,6 +1164,7 @@ test('draws course-oriented boats at the fix, uses a dot without course, and hid
       viewport.draw();
       assert.ok(operations.some((op) => op[0] === 'arc' && op[1] === 0 && op[2] === 0 && op[3] === 7));
       assert.equal(operations.some((op) => op[0] === 'rotate'), false);
+      assert.equal(operations.some((op) => op[0] === 'label'), false);
     }
     operations.length = 0;
     viewport.setPosition({ ...fix, timestamp: Date.now() - 31_000 });
@@ -1188,6 +1302,7 @@ test('course line renders 5, 15, 30 and 60 minute NM labels at correct distances
       operations.length = 0;
       viewport.setPosition(fix, simulated);
       viewport.draw();
+      assert.equal(operations.some((op) => op[0] === 'text' && /^(COG|SOG) /.test(op[1])), false);
       assert.ok(operations.some((op) => op[0] === 'text' && op[1] === '4 NM (30 min)'));
       assert.ok(operations.some((op) => op[0] === 'text' && op[1] === '8 NM (1 h)'));
       const end = operations.find((op) => op[0] === 'line');
@@ -1212,7 +1327,7 @@ test('course line renders 5, 15, 30 and 60 minute NM labels at correct distances
       viewport.setPosition({ ...fix, ...update });
       ctx.arc = () => {};
       viewport.draw();
-      assert.equal(operations.some((op) => op[0] === 'text'), false);
+      assert.equal(operations.some((op) => op[0] === 'text' && op[1].includes(' NM (')), false);
     }
   } finally {
     if (oldWindow === undefined) delete globalThis.window;

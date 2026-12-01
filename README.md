@@ -4,16 +4,15 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
 
 ## Current state
 
-- Top bar with a ☰ menu (slide-in drawer):
-  - **Download sea chart…** – enter a URL; the file is downloaded (via native HTTP, so no CORS issues).
-    For a `.BSB` URL, all the KAP panels it lists are downloaded from the same folder.
+- Top bar with a ☰ menu for waypoints, routes and charts, and a ⚙ settings drawer for
+  opening chart files, GPS, display, chart visibility and track controls:
   - **Open chart files…** – pick one or more chart files stored on the tablet.
-  - **Start demo GPS (Varberg)** / **Stop demo GPS** – simulate a sailing position on a fictional
+  - **Enable demo GPS (Varberg)** – a checkbox to simulate a sailing position on a fictional
     loop offshore near Varberg, Sweden, at approximately eight knots. When navigating to a waypoint,
     the simulated boat steers toward it with slight course variations. On arrival or when navigation
     stops, it continues sailing from its current position. The demo is clearly marked,
-    does not use GPS permission, replaces device tracking while active, and is not saved across
-    app restarts. Stopping it resumes device tracking if **Enable GPS** is on in Settings.
+    does not use GPS permission, replaces device tracking while enabled, and is not saved across
+    app restarts. Disabling it resumes device tracking if **Enable GPS** is on in Settings.
     The route is illustrative only, not a navigable route.
   - **Center map on GPS position** follows each current GPS/demo fix, keeping the boat at the
     map centre without changing zoom, including outside chart coverage. Dragging remains available;
@@ -25,6 +24,9 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     before the first valid course the map is north-up. This uses GPS movement direction, not a compass.
     Both view settings are independent, saved across restarts and off by default. Without a current
     compatible GPS/demo fix the map does not automatically centre; disabling heads up restores north-up.
+  - **Show GPS position** and **Show GPS speed and course** independently control those readouts.
+    Both are shown by default and the choices are saved across restarts. Hiding them does not
+    disable GPS, the boat, navigation or accuracy warnings.
   - **Waypoints** – expand the menu section to view saved waypoints, edit their names and
     latitude/longitude in decimal degrees, or delete them. Search by name or number, select
     individual results or all filtered results, and delete selected points. Changing the
@@ -73,7 +75,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Charts without a 1–4 character prefix followed by a name stay hidden at every
     zoom level while these rules are enabled.
     Manually hidden charts stay hidden.
-  - **Show zoom debug panel** – show or hide the zoom slider and its Zoom and Vertical readouts.
+  - **Debug panel** – show or hide the zoom slider and its Zoom and Vertical readouts.
     The setting is saved between app restarts and is enabled by default. Pinch, mouse-wheel,
     and double-tap zoom and the distance scale remain available. A dot beside the Vertical readout briefly flashes
     green for each valid device GPS position update; simulated demo updates do not flash it.
@@ -123,7 +125,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Saved routes survive restarts; active navigation does not. Storage failures are reported without
     applying unsaved changes. Routes do not check obstacles, chart errors, or safe passage and must
     not be used for navigation.
-  - **Tracks** – enable **Record tracks**, directly below **Show zoom debug panel**,
+  - **Tracks** – in settings, enable **Record tracks** below **Chart visibility by zoom**,
     to save device GPS and demo
     movement while the app is open and visible, with a compatible WGS84 chart shown.
     Device GPS is enabled by default; enable it in Settings if disabled, or start demo GPS.
@@ -162,7 +164,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     New charts still adjust the view normally. With no saved view (or an
     incompatible view), charts are fitted. View-storage failures are reported.
   - New charts are stacked by scale (most detailed on top), and the view zooms to them.
-  - Manage charts through **Charts** in Settings; there is no Charts button on the map.
+  - Manage charts through **Charts** in the ☰ menu; there is no Charts button on the map.
   - Chart pixels are decoded on demand in a single background worker. Hidden and off-screen
     charts do not trigger decoding, and obsolete requests are cancelled when the view changes.
     Compressed chart files remain saved; no charts are automatically removed.
@@ -177,7 +179,8 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
   - Pinch / drag (touch), mouse wheel / drag (desktop), and double-tap to zoom in.
     The map has no zoom-in, zoom-out, or fit-all buttons.
   - A zoom slider and numeric multiplier stay synchronized with all zoom controls.
-    A distance scale bar at the bottom beside the view-centre position shows nautical miles (1 NM = 1852 m), adjusted
+    A distance scale bar at the bottom beside the view-centre position shows nautical miles above the line and metres below
+    (1 NM = 1852 m), adjusted
     for zoom and Mercator latitude at the map centre. It updates on pan and resize too.
     The position and scale backgrounds are fully transparent, leaving the chart visible behind them.
     On Android, the scale and view-centre coordinates share a full-width bottom bar above
@@ -194,12 +197,16 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     stopping demo restores the configured GPS setting. There is no GPS start/stop button on the map. **◎** at the top-right
     centers the chart on a current position within the visible charts' bounds. A simple boat
     marks the position (blue for device GPS, orange and labeled DEMO for simulation); its centre
-    identifies the position. The coordinates and reported accuracy update without automatically
+    identifies the position. The coordinates update without automatically
     following the device. On Android the app requests a new fix every two seconds while in the
     foreground. Actual updates depend on the device and GPS signal, and frequent updates use battery.
-    The bow points along the course over ground (clockwise from true north), not the device's
-    compass direction. When GPS speed or course is unavailable, or the device is stationary,
+    The bow points along the GPS-reported course over ground (clockwise from true north), not
+    the device's compass direction. If GPS course is unavailable, the compass heading is not
+    substituted. When GPS speed or course is unavailable, or the device is stationary,
     a position dot is shown instead. The demo supplies its sailing course continuously.
+    A separate box beside the GPS position shows the true course over ground (COG) and speed over
+    ground (SOG) in knots. Active navigation shows the same heading and speed separately from the bearing to
+    the waypoint. An unavailable reading is shown as `—`.
     A thin course line predicts one hour at the current speed and constant course, with
     distance labels in NM at 5, 15 and 30 minutes and one hour
     (0.67, 2, 4 and 8 NM in the demo).
@@ -215,18 +222,17 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
   - A chart without `REF` points can only be shown on its own (pixel coordinates).
 - **`.BSB` chart catalog files** are supported. A `.BSB` lists a chart's KAP panels (base and insets)
   and chart metadata (number, edition, Notice to Mariners). Open it **together with** its KAP files
-  (select all of them in the file picker; Android can't read sibling files on its own), or download
-  the `.BSB` by URL. Its panels are loaded as layers, and the catalog info is shown in the chart list and info panel.
+  (select all of them in the file picker; Android can't read sibling files on its own). Its panels
+  are loaded as layers, and the catalog info is shown in the chart list and info panel.
 
 ## Project layout
 
 | Path                                      | Purpose                                                                         |
 | ----------------------------------------- | ------------------------------------------------------------------------------- |
-| `src/App.tsx`                             | App shell: top bar, menu, dialog, chart layer stack                             |
+| `src/App.tsx`                             | App shell: top bar, menu, chart layer stack                                     |
 | `src/components/SideMenu.tsx`             | Drawer menu                                                                     |
-| `src/components/DownloadDialog.tsx`       | URL input dialog                                                                |
 | `src/components/ChartView.tsx`            | Canvas chart area, controls, chart list and info panels                         |
-| `src/chart/chartFile.ts`                  | Open/download a chart file, format detection                                    |
+| `src/chart/chartFile.ts`                  | Load chart files and detect their format                                        |
 | `src/chart/chartStorage.ts`               | Save and restore chart layers in local IndexedDB storage                        |
 | `src/chart/mapViewStorage.ts`             | Save and restore map centre and magnification in local storage                  |
 | `src/chart/zoomVisibility.ts`             | CHT/NA-prefix-length visibility by vertical NM span and settings validation     |

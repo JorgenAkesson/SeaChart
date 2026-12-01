@@ -19,6 +19,7 @@ import {
   validPosition,
   waypointNavigation,
   formatNavigation,
+  formatPositionMotion,
   WAYPOINT_ARRIVAL_NM,
   type ChartPosition,
   type PositionMode,
@@ -47,6 +48,8 @@ interface ChartViewProps {
   positionMode: PositionMode;
   followGps: boolean;
   headsUp: boolean;
+  showGpsPosition: boolean;
+  showGpsMotion: boolean;
   zoomVisibility: ZoomVisibilitySettings;
   showZoomPanel: boolean;
   waypoints: Waypoint[];
@@ -55,7 +58,10 @@ interface ChartViewProps {
   onMoveWaypoint: (number: number, position: WaypointPosition) => Promise<void>;
   tracks: MovementTrack[];
   movementRecording: boolean;
-  onTrackPosition: (position: ChartPosition | undefined, source: TrackSource | undefined) => void;
+  onTrackPosition: (
+    position: ChartPosition | undefined,
+    source: TrackSource | undefined,
+  ) => void;
   onMapViewError: (message: string | undefined) => void;
   navigationTarget?: Waypoint;
   routeProgress?: string;
@@ -78,6 +84,39 @@ type Panel =
   | { kind: "layers" }
   | { kind: "info"; id: string };
 
+function MotionFields({ motion }: { motion: ReturnType<typeof formatPositionMotion> }) {
+  return (
+    <>
+      <div>Course (COG): {motion.heading}</div>
+      <div>Speed (SOG): {motion.speed}</div>
+    </>
+  );
+}
+
+export function MapScale({ scaleBar }: { scaleBar: NauticalScaleBar }) {
+  const nauticalMiles = Number(scaleBar.nauticalMiles.toPrecision(6));
+  const meters = Number((nauticalMiles * 1852).toPrecision(6));
+  return (
+    <span
+      className="chart-nm-scale"
+      style={{ width: scaleBar.width }}
+      role="img"
+      aria-label={`Map scale: ${nauticalMiles} nautical miles, ${meters} metres at map centre`}
+      title="Approximate ground distance at the map centre"
+    >
+      <span className="chart-nm-scale-labels">
+        <span>0</span>
+        <span>{nauticalMiles} NM</span>
+      </span>
+      <span className="chart-nm-scale-line" />
+      <span className="chart-nm-scale-labels">
+        <span>0</span>
+        <span>{meters} m</span>
+      </span>
+    </span>
+  );
+}
+
 export function ChartView({
   ref,
   layers,
@@ -86,6 +125,8 @@ export function ChartView({
   positionMode,
   followGps = false,
   headsUp = false,
+  showGpsPosition = true,
+  showGpsMotion = true,
   zoomVisibility,
   showZoomPanel,
   waypoints,
@@ -178,19 +219,39 @@ export function ChartView({
     currentFix && navigationTarget
       ? waypointNavigation(currentFix, navigationTarget)
       : undefined;
-  const routeTailNm = useMemo(() =>
-    activeRouteWaypointNumbers && navigationTarget
-      ? routeLengthNm(activeRouteWaypointNumbers, waypoints, navigationTarget.number)
-      : undefined,
-  [activeRouteWaypointNumbers, waypoints, navigationTarget]);
-  const remainingNm = navigation && routeTailNm !== undefined ? navigation.distanceNm + routeTailNm : undefined;
+  const motion = formatPositionMotion(currentFix);
+  const positionMotion = formatPositionMotion(position);
+  const showPositionMotion = tracking && position && validPosition(position) &&
+    (positionMode === "demo" || (foreground && !chartError && !positionError));
+  const showLocationCard = !!navigationTarget || !!distanceTarget || (tracking && (
+    positionMode === "demo" || showGpsPosition || !!chartError || !foreground ||
+    !!positionError || !position || !validPosition(position)
+  ));
+  const routeTailNm = useMemo(
+    () =>
+      activeRouteWaypointNumbers && navigationTarget
+        ? routeLengthNm(
+            activeRouteWaypointNumbers,
+            waypoints,
+            navigationTarget.number,
+          )
+        : undefined,
+    [activeRouteWaypointNumbers, waypoints, navigationTarget],
+  );
+  const remainingNm =
+    navigation && routeTailNm !== undefined
+      ? navigation.distanceNm + routeTailNm
+      : undefined;
   const distance =
     currentFix && distanceTarget
       ? waypointNavigation(currentFix, distanceTarget)
       : undefined;
 
   useEffect(() => {
-    onTrackPosition(currentFix, currentFix && positionMode !== "off" ? positionMode : undefined);
+    onTrackPosition(
+      currentFix,
+      currentFix && positionMode !== "off" ? positionMode : undefined,
+    );
   }, [currentFix, positionMode, movementRecording, onTrackPosition]);
 
   useEffect(() => {
@@ -202,7 +263,8 @@ export function ChartView({
       !devicePosition ||
       !validPosition(devicePosition) ||
       !gpsUpdateRef.current
-    ) return;
+    )
+      return;
     const animation = gpsUpdateRef.current.animate(
       [
         { backgroundColor: "#16834a", transform: "scale(1.3)" },
@@ -296,7 +358,9 @@ export function ChartView({
     viewport.onWaypointMove = (number, point) => {
       setChartMenu(undefined);
       void waypointMoveRef.current(number, point).catch((e: unknown) => {
-        setWaypointError(`Cannot move waypoint: ${e instanceof Error ? e.message : String(e)} The previous position was kept.`);
+        setWaypointError(
+          `Cannot move waypoint: ${e instanceof Error ? e.message : String(e)} The previous position was kept.`,
+        );
       });
     };
     viewport.onWaypointMoveError = setWaypointError;
@@ -475,19 +539,23 @@ export function ChartView({
             Distance to here
           </button>
           {!routeEditing && (
-            <button type="button" disabled={!routesReady} onClick={() => {
-              onCreateRoute();
-              setChartMenu(undefined);
-            }}>Create route</button>
+            <button
+              type="button"
+              disabled={!routesReady}
+              onClick={() => {
+                onCreateRoute();
+                setChartMenu(undefined);
+              }}
+            >
+              Create route
+            </button>
           )}
         </div>
       )}
 
       {layers.length === 0 && (
         <div className="chart-overlay">
-          <p>
-            No chart loaded. Open the menu ☰ to download or open sea charts.
-          </p>
+          <p>No chart loaded. Open settings ⚙ to open sea chart files.</p>
         </div>
       )}
       {layers.length > 0 && decodingCount > 0 && readyCount === 0 && (
@@ -498,15 +566,14 @@ export function ChartView({
           </div>
         </div>
       )}
-      {layers.length > 0 &&
-        !effectiveLayers.some((layer) => layer.visible) && (
-          <div className="chart-overlay">
-            <p>
-              No charts visible. Zoom in, adjust chart visibility settings, or
-              show charts in the chart list.
-            </p>
-          </div>
-        )}
+      {layers.length > 0 && !effectiveLayers.some((layer) => layer.visible) && (
+        <div className="chart-overlay">
+          <p>
+            No charts visible. Zoom in, adjust chart visibility settings, or
+            show charts in the chart list.
+          </p>
+        </div>
+      )}
       {readyCount > 0 && decodingCount > 0 && (
         <div className="chart-pill">
           <div className="spinner small" />
@@ -537,7 +604,10 @@ export function ChartView({
                 {zoom.verticalNm !== undefined && (
                   <span>Vertical {zoom.verticalNm.toFixed(2)} NM</span>
                 )}
-                <span className="chart-gps-indicator" title="Flashes on each device GPS position update">
+                <span
+                  className="chart-gps-indicator"
+                  title="Flashes on each device GPS position update"
+                >
                   GPS <span ref={gpsUpdateRef} className="chart-gps-dot" />
                 </span>
               </span>
@@ -547,14 +617,27 @@ export function ChartView({
                   {gpsDiagnostics ? (
                     <>
                       <br />
-                      Last callback: {new Date(gpsDiagnostics.receivedAt).toLocaleTimeString()} ({gpsDiagnostics.result})
+                      Last callback:{" "}
+                      {new Date(
+                        gpsDiagnostics.receivedAt,
+                      ).toLocaleTimeString()}{" "}
+                      ({gpsDiagnostics.result})
                       <br />
-                      Callback gap: {gpsDiagnostics.intervalMs === undefined ? "waiting for next" : `${(gpsDiagnostics.intervalMs / 1000).toFixed(1)} s`}
+                      Callback gap:{" "}
+                      {gpsDiagnostics.intervalMs === undefined
+                        ? "waiting for next"
+                        : `${(gpsDiagnostics.intervalMs / 1000).toFixed(1)} s`}
                       <br />
-                      Fix age at receipt: {gpsDiagnostics.fixAgeMs === undefined ? "unavailable" : `${(gpsDiagnostics.fixAgeMs / 1000).toFixed(1)} s`}
+                      Fix age at receipt:{" "}
+                      {gpsDiagnostics.fixAgeMs === undefined
+                        ? "unavailable"
+                        : `${(gpsDiagnostics.fixAgeMs / 1000).toFixed(1)} s`}
                     </>
                   ) : (
-                    <><br />Waiting for GPS callback</>
+                    <>
+                      <br />
+                      Waiting for GPS callback
+                    </>
                   )}
                 </span>
               )}
@@ -567,21 +650,7 @@ export function ChartView({
             </div>
             {scaleBar ? (
               <div className="chart-scale-container">
-                <span
-                  className="chart-nm-scale"
-                  style={{ width: scaleBar.width }}
-                  role="img"
-                  aria-label={`Map scale: ${Number(scaleBar.nauticalMiles.toPrecision(6))} nautical miles at map centre`}
-                  title="Approximate ground distance at the map centre"
-                >
-                  <span className="chart-nm-scale-labels">
-                    <span>0</span>
-                    <span>
-                      {Number(scaleBar.nauticalMiles.toPrecision(6))} NM
-                    </span>
-                  </span>
-                  <span className="chart-nm-scale-line" />
-                </span>
+                <MapScale scaleBar={scaleBar} />
               </div>
             ) : (
               effectiveLayers.some((layer) => layer.visible) && (
@@ -610,12 +679,13 @@ export function ChartView({
         </div>
       )}
 
-      {(tracking || navigationTarget || distanceTarget) && (
+      {(showLocationCard || (showGpsMotion && showPositionMotion)) && (
         <div
-          className={`location-status${positionMode === "demo" ? " demo-status" : ""}`}
+          className="location-status-group"
           role="status"
           aria-live="polite"
         >
+          {showLocationCard && <div className={`location-status${positionMode === "demo" ? " demo-status" : ""}`}>
           {navigationTarget && (
             <div className="navigation-status">
               <strong>
@@ -623,9 +693,15 @@ export function ChartView({
                 {navigationTarget.name}
               </strong>
               {routeProgress && <div>{routeProgress}</div>}
+              {showGpsMotion && <MotionFields motion={motion} />}
               {navigation && currentFix ? (
                 <>
-                  <div>{formatNavigation(navigation, activeRouteWaypointNumbers ? "Next waypoint" : "Distance")}</div>
+                  <div>
+                    {formatNavigation(
+                      navigation,
+                      activeRouteWaypointNumbers ? "Next waypoint" : "Distance",
+                    )}
+                  </div>
                   {currentFix.accuracy > WAYPOINT_ARRIVAL_NM * 1852 && (
                     <div>
                       GPS accuracy ±{Math.ceil(currentFix.accuracy)} m exceeds
@@ -647,7 +723,12 @@ export function ChartView({
               {activeRouteWaypointNumbers && (
                 <>
                   {!navigation && <div>Next waypoint: unavailable</div>}
-                  <div>To end: {remainingNm === undefined ? "unavailable" : `${remainingNm.toFixed(3)} NM`}</div>
+                  <div>
+                    To end:{" "}
+                    {remainingNm === undefined
+                      ? "unavailable"
+                      : `${remainingNm.toFixed(3)} NM`}
+                  </div>
                 </>
               )}
               <div className="navigation-actions">
@@ -655,7 +736,9 @@ export function ChartView({
                   Stop navigation
                 </button>
                 {onEditActiveRoute && (
-                  <button type="button" onClick={onEditActiveRoute}>Edit route</button>
+                  <button type="button" onClick={onEditActiveRoute}>
+                    Edit route
+                  </button>
                 )}
               </div>
             </div>
@@ -686,11 +769,12 @@ export function ChartView({
             (positionMode === "demo" ? (
               <>
                 <strong>DEMO GPS — simulated position</strong>
-                <div>
-                  {position && validPosition(position)
-                    ? `${formatLatLon(position.latitude, position.longitude)} · 8 knots${!chartError && !positionInBounds ? " · outside chart bounds" : ""}`
-                    : "Waiting for simulated position…"}
-                </div>
+                {position && validPosition(position) ? showGpsPosition && (
+                  <div>
+                    {formatLatLon(position.latitude, position.longitude)}
+                    {!chartError && !positionInBounds ? " · outside chart bounds" : ""}
+                  </div>
+                ) : <div>Waiting for simulated position…</div>}
                 {chartError && <div>{chartError}</div>}
               </>
             ) : (
@@ -699,9 +783,19 @@ export function ChartView({
                 ? "Location tracking paused while the app is in the background."
                 : (positionError ??
                   (position && validPosition(position)
-                    ? `${formatLatLon(position.latitude, position.longitude)} ±${Math.ceil(position.accuracy)} m${positionInBounds ? "" : " · outside chart bounds"}`
+                    ? showGpsPosition && <div>
+                        {formatLatLon(position.latitude, position.longitude)}
+                        {positionInBounds ? "" : " · outside chart bounds"}
+                      </div>
                     : "Waiting for a current location…"))))
             ))}
+          </div>}
+          {showGpsMotion && showPositionMotion && (
+            <div className={`motion-status${positionMode === "demo" ? " demo-status" : ""}`}
+              role="group" aria-label="Course and speed">
+              <MotionFields motion={positionMotion} />
+            </div>
+          )}
         </div>
       )}
 

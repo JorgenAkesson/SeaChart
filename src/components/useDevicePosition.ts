@@ -1,8 +1,22 @@
-import { Geolocation } from '@capacitor/geolocation';
+import { Geolocation, type Position } from '@capacitor/geolocation';
 import { useEffect, useState } from 'react';
 import { MAX_POSITION_AGE, validPosition, type ChartPosition } from '../chart/position';
 
 export const GPS_UPDATE_INTERVAL_MS = 2_000;
+
+export function positionFromFix(fix: Position): ChartPosition {
+  const { latitude, longitude, accuracy, speed, course } = fix.coords;
+  return {
+    latitude,
+    longitude,
+    accuracy,
+    timestamp: fix.timestamp,
+    speed: speed !== null && Number.isFinite(speed) && speed >= 0 ? speed : undefined,
+    course: speed !== null && Number.isFinite(speed) && speed > 0 &&
+      course != null && Number.isFinite(course) && course >= 0 && course < 360
+      ? course : undefined,
+  };
+}
 
 interface GpsDiagnostics {
   receivedAt: number;
@@ -48,18 +62,7 @@ export function useDevicePosition(enabled: boolean) {
           setError(`Location unavailable: ${failure?.message ?? 'No position received.'}`);
           return;
         }
-        const next = {
-          latitude: fix.coords.latitude,
-          longitude: fix.coords.longitude,
-          accuracy: fix.coords.accuracy,
-          timestamp: fix.timestamp,
-          speed: fix.coords.speed !== null && Number.isFinite(fix.coords.speed) && fix.coords.speed >= 0
-            ? fix.coords.speed : undefined,
-          course: fix.coords.speed !== null && Number.isFinite(fix.coords.speed) && fix.coords.speed > 0 &&
-            fix.coords.heading !== null && Number.isFinite(fix.coords.heading) &&
-            fix.coords.heading >= 0 && fix.coords.heading < 360
-            ? fix.coords.heading : undefined,
-        };
+        const next = positionFromFix(fix);
         const valid = validPosition(next, receivedAt);
         setDiagnostics({
           receivedAt,

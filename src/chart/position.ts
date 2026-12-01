@@ -27,6 +27,18 @@ function formatBearing(bearing: number | undefined): string {
   return bearing === undefined ? '—' : `${Math.round(bearing) % 360}°`;
 }
 
+export function formatPositionMotion(position?: ChartPosition): { heading: string; speed: string } {
+  const course = position?.course;
+  const speed = position?.speed;
+  const knots = speed !== undefined ? speed / (1852 / 3600) : undefined;
+  return {
+    heading: course !== undefined && Number.isFinite(course) && course >= 0 && course < 360
+      ? `${formatBearing(course)}T` : '—',
+    speed: speed !== undefined && speed >= 0 && knots !== undefined && Number.isFinite(knots)
+      ? `${knots.toFixed(1)} kn` : '—',
+  };
+}
+
 export function formatNavigation(reading: NavigationReading, distanceLabel = 'Distance'): string {
   const bearing = `${formatBearing(reading.bearing)}${reading.bearing === undefined ? '' : ' true'}`;
   return `Course ${bearing} · ${distanceLabel} ${reading.distanceNm.toFixed(3)} NM`;

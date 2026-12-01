@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChartView, type ChartViewHandle } from './components/ChartView';
-import { DownloadDialog } from './components/DownloadDialog';
 import { SideMenu } from './components/SideMenu';
-import { chartTitle, downloadChartFiles, loadChartFile, matchCatalogs, type ChartFile } from './chart/chartFile';
+import { chartTitle, loadChartFile, matchCatalogs, type ChartFile } from './chart/chartFile';
 import { isGeoreferenced, type LayerSpec } from './chart/ChartLayer';
 import { loadSavedLayers, saveLayers, loadZoomVisibility, saveZoomVisibility, loadWaypoints, loadRoutes, saveWaypointRoutes } from './chart/chartStorage';
 import { WAYPOINT_ARRIVAL_NM, type PositionMode } from './chart/position';
@@ -59,9 +58,7 @@ function addCharts(layers: LayerSpec[], files: ChartFile[]): { layers: LayerSpec
 export default function App() {
   const movement = useMovementTracks();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [layers, setLayers] = useState<LayerSpec[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
   const [storageReady, setStorageReady] = useState(false);
@@ -97,6 +94,28 @@ export default function App() {
       setPositionView(next);
     } catch (e) {
       setPositionView((current) => ({ ...current, error: `Cannot save GPS view settings: ${e instanceof Error ? e.message : String(e)}. The setting was not changed.` }));
+    }
+  };
+  const [gpsDisplay, setGpsDisplay] = useState<{ showPosition: boolean; showMotion: boolean; error?: string }>(() => {
+    try {
+      const saved = localStorage.getItem('seachart.gpsDisplay');
+      if (saved === null) return { showPosition: true, showMotion: true };
+      const value: unknown = JSON.parse(saved);
+      if (!value || typeof value !== 'object' ||
+        !('showPosition' in value) || typeof value.showPosition !== 'boolean' ||
+        !('showMotion' in value) || typeof value.showMotion !== 'boolean') throw new Error('Saved setting is invalid.');
+      return { showPosition: value.showPosition, showMotion: value.showMotion };
+    } catch (e) {
+      return { showPosition: true, showMotion: true, error: `Cannot restore GPS display settings: ${e instanceof Error ? e.message : String(e)}. Both readouts are shown by default.` };
+    }
+  });
+  const changeGpsDisplay = (key: 'showPosition' | 'showMotion', show: boolean) => {
+    const next = { showPosition: gpsDisplay.showPosition, showMotion: gpsDisplay.showMotion, [key]: show };
+    try {
+      localStorage.setItem('seachart.gpsDisplay', JSON.stringify(next));
+      setGpsDisplay(next);
+    } catch (e) {
+      setGpsDisplay((current) => ({ ...current, error: `Cannot save GPS display settings: ${e instanceof Error ? e.message : String(e)}. The setting was not changed.` }));
     }
   };
   const positionMode: PositionMode = demoActive ? 'demo' : gpsSetting.enabled ? 'device' : 'off';
@@ -224,19 +243,6 @@ export default function App() {
     setLayers(next);
   };
 
-  const handleDownload = async (url: string) => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      add(await downloadChartFiles(url));
-      setDialogOpen(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleLocalFiles = async (files: File[]) => {
     try {
       add(await Promise.all(files.map(async (f) => loadChartFile(f.name, new Uint8Array(await f.arrayBuffer())))));
@@ -327,11 +333,14 @@ export default function App() {
   return (
     <div className="app">
       <header className="top-bar">
-        <button className="icon-button" aria-label="Open menu" disabled={!storageReady || !zoomSettingsReady} onClick={() => setMenuOpen(true)}>
+        <button className="icon-button" aria-label="Open menu" aria-controls="main-menu" aria-expanded={menuOpen} disabled={!storageReady || !zoomSettingsReady} onClick={() => setMenuOpen(true)}>
           ☰
         </button>
         <h1>SeaChart</h1>
         {subtitle && <span className="top-bar-subtitle">{subtitle}</span>}
+        <button className="icon-button settings-button" aria-label="Open settings" aria-controls="settings-menu" aria-expanded={settingsOpen} disabled={!storageReady || !zoomSettingsReady} onClick={() => setSettingsOpen(true)}>
+          <span aria-hidden="true">⚙</span>
+        </button>
       </header>
 
       <main className="content">
@@ -356,6 +365,7 @@ export default function App() {
           <ChartView ref={chartViewRef} layers={layers} onLayersChange={updateLayers} onLayerError={handleLayerError}
             positionMode={positionMode} zoomVisibility={zoomVisibility}
             followGps={positionView.followGps} headsUp={positionView.headsUp}
+            showGpsPosition={gpsDisplay.showPosition} showGpsMotion={gpsDisplay.showMotion}
             showZoomPanel={zoomPanel.show}
             onMapViewError={setMapViewError}
             navigationTarget={navigationTarget}
@@ -426,7 +436,7 @@ export default function App() {
             ))}
           </div>
         )}
-        {(storageError || zoomSettingsError || waypointsError || mapViewError || zoomPanel.error || gpsSetting.error || positionView.error || movement.error) && (
+        {(storageError || zoomSettingsError || waypointsError || mapViewError || zoomPanel.error || gpsSetting.error || positionView.error || gpsDisplay.error || movement.error) && (
           <div className="storage-error" role="alert">
             {storageError && <div>{storageError}</div>}
             {zoomSettingsError && <div>{zoomSettingsError}</div>}
@@ -435,6 +445,7 @@ export default function App() {
             {zoomPanel.error && <div>{zoomPanel.error}</div>}
             {gpsSetting.error && <div>{gpsSetting.error}</div>}
             {positionView.error && <div>{positionView.error}</div>}
+            {gpsDisplay.error && <div>{gpsDisplay.error}</div>}
             {movement.error && <div>{movement.error}</div>}
           </div>
         )}
@@ -443,6 +454,8 @@ export default function App() {
 
       <SideMenu
         open={menuOpen}
+        settingsOpen={settingsOpen}
+        onCloseSettings={() => setSettingsOpen(false)}
         gpsEnabled={gpsSetting.enabled}
         gpsError={gpsSetting.error}
         followGps={positionView.followGps}
@@ -450,6 +463,11 @@ export default function App() {
         positionViewError={positionView.error}
         onFollowGpsChange={(enabled) => changePositionView('followGps', enabled)}
         onHeadsUpChange={(enabled) => changePositionView('headsUp', enabled)}
+        showGpsPosition={gpsDisplay.showPosition}
+        showGpsMotion={gpsDisplay.showMotion}
+        gpsDisplayError={gpsDisplay.error}
+        onShowGpsPositionChange={(show) => changeGpsDisplay('showPosition', show)}
+        onShowGpsMotionChange={(show) => changeGpsDisplay('showMotion', show)}
         onGpsEnabledChange={(enabled) => {
           try {
             localStorage.setItem('seachart.gpsEnabled', String(enabled));
@@ -508,7 +526,7 @@ export default function App() {
           await persistWaypoints({ ...current, points: current.points.filter((point) => !numbers.includes(point.number)) });
         }}
         onZoomSettings={() => {
-          setMenuOpen(false);
+          setSettingsOpen(false);
           setZoomSettingsOpen(true);
         }}
         charts={[...layers].reverse().map((layer) => ({
@@ -518,25 +536,14 @@ export default function App() {
           layer.id === id ? { ...layer, visible: enabled } : layer))}
         onRemoveCharts={(ids) => updateLayers(layersRef.current.filter((layer) => !ids.includes(layer.id)))}
         demoActive={demoActive}
-        onToggleDemo={() => {
-          setMenuOpen(false);
-          setDemoActive((active) => !active);
-        }}
+        onDemoActiveChange={setDemoActive}
         onClose={() => setMenuOpen(false)}
-        onDownload={() => {
-          setMenuOpen(false);
-          setError(undefined);
-          setDialogOpen(true);
-        }}
         onOpenLocal={() => {
-          setMenuOpen(false);
+          setSettingsOpen(false);
           fileInputRef.current?.click();
         }}
       />
 
-      {dialogOpen && (
-        <DownloadDialog busy={busy} error={error} onCancel={() => setDialogOpen(false)} onDownload={handleDownload} />
-      )}
       {waypointsDialog && (
         <WaypointsDialog store={waypoints}
           initialPosition={'position' in waypointsDialog ? waypointsDialog.position : undefined}

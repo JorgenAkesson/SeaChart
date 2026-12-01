@@ -63,9 +63,8 @@ export function TrackSettings({
         <summary>Tracks ({count})</summary>
         <div className="track-settings">
           <p>
-            Records device GPS and demo GPS while the app is open and visible,
-            with a compatible chart shown. GPS is enabled by default and can be disabled in Settings. Blue lines are
-            device tracks; orange dashed lines are demo tracks.
+            Records GPS possition while the app is open. Orange dashed lines are
+            demo tracks.
           </p>
           {!ready && !error && <p>Loading tracks...</p>}
           <button
