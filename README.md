@@ -1,4 +1,4 @@
-# SeaChart By Jörgen Åkesson
+# SeaChart By Jörgen Åkesson 5
 
 Android tablet app for viewing sea charts, built with **React + TypeScript (Vite)** and packaged for Android with **Capacitor**.
 
@@ -245,11 +245,11 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
 | `src/components/useDemoPosition.ts`       | Start and stop demo position updates                                            |
 | `src/chart/bsb/bsbCatalog.ts`             | `.BSB` chart catalog parser (chart info and KAP panel list)                     |
 | `src/chart/kap/kapHeader.ts`              | KAP text header parser (shared record helpers)                                  |
-| `src/chart/kap/kapDecoder.ts`             | KAP row reader and on-demand raster tiles (RLE rows, index table, NO1)         |
+| `src/chart/kap/kapDecoder.ts`             | KAP row reader and on-demand raster tiles (RLE rows, index table, NO1)          |
 | `src/chart/kap/kapWorker.ts`              | Web Worker that runs the decoder                                                |
 | `src/chart/georef.ts`                     | Affine helpers, world (Mercator) ↔ lat/lon, pixel → world fit from `REF` points |
 | `src/chart/ChartLayer.ts`                 | One chart in the stack: decoding, placement, `PLY` border clipping              |
-| `src/chart/ChartTileCache.ts`             | Shared bounded tile cache, decode queue, cancellation and worker lifecycle     |
+| `src/chart/ChartTileCache.ts`             | Shared bounded tile cache, decode queue, cancellation and worker lifecycle      |
 | `src/chart/ChartRenderer.ts`              | Tiled canvas renderer for one chart                                             |
 | `src/chart/ChartViewport.ts`              | Layer stack, canvas sizing, pan/zoom gestures, draw loop                        |
 | `android/`                                | Capacitor-generated native Android project                                      |
