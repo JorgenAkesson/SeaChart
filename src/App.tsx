@@ -7,6 +7,7 @@ import { loadSavedLayers, saveLayers, loadZoomVisibility, saveZoomVisibility, lo
 import { WAYPOINT_ARRIVAL_NM, type PositionMode } from './chart/position';
 import { DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './chart/zoomVisibility';
 import { ZoomVisibilityDialog } from './components/ZoomVisibilityDialog';
+import { HelpDialog } from './components/HelpDialog';
 import { WaypointsDialog } from './components/WaypointsDialog';
 import { putWaypoint, type Waypoint, type WaypointPosition, type WaypointStore } from './chart/waypoints';
 import { advanceRouteNavigation, formatRouteLength, putRoute, reconcileRouteNavigation, removeMissingRouteWaypoints, validateRouteWaypoints, type NavigationSelection, type Route, type RouteStore } from './chart/routes';
@@ -59,6 +60,7 @@ export default function App() {
   const movement = useMovementTracks();
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [layers, setLayers] = useState<LayerSpec[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
   const [storageReady, setStorageReady] = useState(false);
@@ -92,8 +94,10 @@ export default function App() {
     try {
       localStorage.setItem('seachart.positionView', JSON.stringify(next));
       setPositionView(next);
+      return true;
     } catch (e) {
       setPositionView((current) => ({ ...current, error: `Cannot save GPS view settings: ${e instanceof Error ? e.message : String(e)}. The setting was not changed.` }));
+      return false;
     }
   };
   const [gpsDisplay, setGpsDisplay] = useState<{ showPosition: boolean; showMotion: boolean; error?: string }>(() => {
@@ -145,6 +149,7 @@ export default function App() {
   const [mapViewError, setMapViewError] = useState<string>();
   const [waypointsDialog, setWaypointsDialog] = useState<{ position: WaypointPosition; addToRoute?: boolean } | { point: Waypoint } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const chartViewRef = useRef<ChartViewHandle>(null);
   /** Latest layer stack, for async handlers (downloads) that finish after other changes. */
   const layersRef = useRef(layers);
@@ -338,7 +343,7 @@ export default function App() {
         </button>
         <h1>SeaChart</h1>
         {subtitle && <span className="top-bar-subtitle">{subtitle}</span>}
-        <button className="icon-button settings-button" aria-label="Open settings" aria-controls="settings-menu" aria-expanded={settingsOpen} disabled={!storageReady || !zoomSettingsReady} onClick={() => setSettingsOpen(true)}>
+        <button ref={settingsButtonRef} className="icon-button settings-button" aria-label="Open settings" aria-controls="settings-menu" aria-expanded={settingsOpen} disabled={!storageReady || !zoomSettingsReady} onClick={() => setSettingsOpen(true)}>
           <span aria-hidden="true">⚙</span>
         </button>
       </header>
@@ -365,6 +370,7 @@ export default function App() {
           <ChartView ref={chartViewRef} layers={layers} onLayersChange={updateLayers} onLayerError={handleLayerError}
             positionMode={positionMode} zoomVisibility={zoomVisibility}
             followGps={positionView.followGps} headsUp={positionView.headsUp}
+            onDisableHeadsUp={() => changePositionView('headsUp', false)}
             showGpsPosition={gpsDisplay.showPosition} showGpsMotion={gpsDisplay.showMotion}
             showZoomPanel={zoomPanel.show}
             onMapViewError={setMapViewError}
@@ -456,6 +462,10 @@ export default function App() {
         open={menuOpen}
         settingsOpen={settingsOpen}
         onCloseSettings={() => setSettingsOpen(false)}
+        onOpenHelp={() => {
+          setSettingsOpen(false);
+          setHelpOpen(true);
+        }}
         gpsEnabled={gpsSetting.enabled}
         gpsError={gpsSetting.error}
         followGps={positionView.followGps}
@@ -572,6 +582,10 @@ export default function App() {
           }}
         />
       )}
+      {helpOpen && <HelpDialog onClose={() => {
+        setHelpOpen(false);
+        settingsButtonRef.current?.focus();
+      }} />}
 
       <input
         ref={fileInputRef}

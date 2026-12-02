@@ -48,6 +48,7 @@ interface ChartViewProps {
   positionMode: PositionMode;
   followGps: boolean;
   headsUp: boolean;
+  onDisableHeadsUp: () => boolean;
   showGpsPosition: boolean;
   showGpsMotion: boolean;
   zoomVisibility: ZoomVisibilitySettings;
@@ -125,6 +126,7 @@ export function ChartView({
   positionMode,
   followGps = false,
   headsUp = false,
+  onDisableHeadsUp,
   showGpsPosition = true,
   showGpsMotion = true,
   zoomVisibility,
@@ -158,6 +160,7 @@ export function ChartView({
   const mapViewErrorRef = useRef(onMapViewError);
   const waypointTapRef = useRef(onEditWaypoint);
   const waypointMoveRef = useRef(onMoveWaypoint);
+  const disableHeadsUpRef = useRef(onDisableHeadsUp);
   const initialMapView = useRef<SavedMapView | undefined>(undefined);
   const chartMenuRef = useRef<HTMLDivElement>(null);
 
@@ -177,6 +180,7 @@ export function ChartView({
   const [decodingCount, setDecodingCount] = useState(0);
   const [panel, setPanel] = useState<Panel>({ kind: "none" });
   const [positionInBounds, setPositionInBounds] = useState(false);
+  const [rotated, setRotated] = useState(false);
   const [zoom, setZoom] = useState<ZoomState>({ factor: 1, min: 0.5, max: 1 });
   const [scaleBar, setScaleBar] = useState<NauticalScaleBar>();
   const [waypointError, setWaypointError] = useState<string>();
@@ -292,6 +296,10 @@ export function ChartView({
   }, [onMoveWaypoint]);
 
   useEffect(() => {
+    disableHeadsUpRef.current = onDisableHeadsUp;
+  }, [onDisableHeadsUp]);
+
+  useEffect(() => {
     try {
       initialMapView.current = loadMapView();
     } catch (e) {
@@ -349,6 +357,8 @@ export function ChartView({
     };
     viewport.onLayerReady = (id, ms) => setDecoded((d) => ({ ...d, [id]: ms }));
     viewport.onLoadingChange = setDecodingCount;
+    viewport.onRotationChange = setRotated;
+    viewport.onDisableHeadsUp = () => disableHeadsUpRef.current();
     viewport.onLayerError = (id, message) => errorRef.current(id, message);
     viewport.onWaypointTap = (number) => {
       setChartMenu(undefined);
@@ -662,9 +672,15 @@ export function ChartView({
           </div>
         </>
       )}
-      {layers.length > 0 && tracking && (
+      {layers.length > 0 && (tracking || rotated) && (
         <div className="chart-controls">
-          <button
+          {rotated && (
+            <button type="button" aria-label="Align north up" title="Align north up"
+              onClick={() => viewportRef.current?.alignNorth()}>
+              N↑
+            </button>
+          )}
+          {tracking && <button
             aria-label="Center on my position"
             disabled={
               !positionInBounds ||
@@ -675,7 +691,7 @@ export function ChartView({
             onClick={() => viewportRef.current?.centerPosition()}
           >
             ◎
-          </button>
+          </button>}
         </div>
       )}
 

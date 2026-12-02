@@ -6,6 +6,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
 
 - Top bar with a ☰ menu for waypoints, routes and charts, and a ⚙ settings drawer for
   opening chart files, GPS, display, chart visibility and track controls:
+  - **Help** – read the built-in guide to charts, gestures, GPS, waypoints, routes and tracks.
   - **Open chart files…** – pick one or more chart files stored on the tablet.
   - **Enable demo GPS (Varberg)** – a checkbox to simulate a sailing position on a fictional
     loop offshore near Varberg, Sweden, at approximately eight knots. When navigating to a waypoint,
@@ -24,6 +25,8 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     before the first valid course the map is north-up. This uses GPS movement direction, not a compass.
     Both view settings are independent, saved across restarts and off by default. Without a current
     compatible GPS/demo fix the map does not automatically centre; disabling heads up restores north-up.
+    When the chart is rotated, **Align north up** returns it to north-up and also turns off heads up.
+    If disabling heads up cannot be saved, alignment is not applied and the error is shown.
   - **Show GPS position** and **Show GPS speed and course** independently control those readouts.
     Both are shown by default and the choices are saved across restarts. Hiding them does not
     disable GPS, the boat, navigation or accuracy warnings.

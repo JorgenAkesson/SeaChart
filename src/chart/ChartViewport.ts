@@ -39,6 +39,8 @@ export class ChartViewport {
   onWaypointMove?: (number: number, position: WaypointPosition) => void;
   onWaypointMoveError?: (message: string) => void;
   onChartTap?: (clientX: number, clientY: number) => void;
+  onRotationChange?: (rotated: boolean) => void;
+  onDisableHeadsUp?: () => boolean;
 
   /** Bottom to top. */
   private layers: ChartLayer[] = [];
@@ -321,7 +323,9 @@ export class ChartViewport {
 
   setPositionView(followGps: boolean, headsUp: boolean) {
     this.followGps = followGps;
+    const disabledHeadsUp = this.headsUp && !headsUp;
     this.headsUp = headsUp;
+    if (disabledHeadsUp) this.setRotation(0);
     this.updatePositionView(true);
   }
 
@@ -343,13 +347,29 @@ export class ChartViewport {
     }
     // Keep an active pan, pinch or waypoint drag in one stable screen coordinate system.
     if (this.pointers.size > 0) return;
-    const rotation = this.headsUp ? -(this.lastCourse ?? 0) * Math.PI / 180 : 0;
-    if (rotation !== this.rotation) {
-      this.cancelTap();
-      this.rotation = rotation;
-    }
+    if (this.headsUp) this.setRotation(-(this.lastCourse ?? 0) * Math.PI / 180);
     if (center && this.followGps && valid) this.centerPosition();
     this.requestDraw();
+  }
+
+  private setRotation(rotation: number) {
+    if (rotation === this.rotation) return;
+    this.cancelTap();
+    this.rotation = rotation;
+    this.onRotationChange?.(Math.abs(Math.atan2(Math.sin(rotation), Math.cos(rotation))) > 1e-6);
+    this.requestDraw();
+  }
+
+  private disableHeadsUp(): boolean {
+    if (!this.headsUp) return true;
+    if (!this.onDisableHeadsUp?.()) return false;
+    this.headsUp = false;
+    return true;
+  }
+
+  alignNorth() {
+    if (!this.disableHeadsUp()) return;
+    this.setRotation(0);
   }
 
   private worldToScreen(point: Point): Point {
@@ -726,7 +746,7 @@ export class ChartViewport {
       return;
     }
 
-    // Pinch: zoom around the previous midpoint, then pan by how far the midpoint moved.
+    // Keep the world point under the midpoint fixed while zooming and panning.
     const [idA, idB] = [...this.pointers.keys()];
     const before = [this.pointers.get(idA)!, this.pointers.get(idB)!];
     this.pointers.set(e.pointerId, p);
@@ -736,8 +756,14 @@ export class ChartViewport {
     const m0 = mid(before);
     const m1 = mid(after);
     const d0 = dist(before);
-    if (d0 > 0) this.zoomAt(dist(after) / d0, m0.x, m0.y);
-    this.panBy(m1.x - m0.x, m1.y - m0.y);
+    if (!this.view || d0 === 0) return;
+    const d1 = dist(after);
+    if (d1 === 0) return;
+    const anchor = this.screenToWorld(m0);
+    const [min, max] = this.scaleLimits();
+    const scale = Math.min(max, Math.max(min, this.view.scale * d1 / d0));
+    const target = this.unrotateScreen(m1);
+    this.setView({ scale, ox: target.x - anchor.x * scale, oy: target.y - anchor.y * scale });
   };
 
   private onPointerUp = (e: PointerEvent) => {

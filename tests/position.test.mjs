@@ -24,6 +24,7 @@ let SideMenu;
 let tracks;
 let RouteEditor;
 let TrackSettings;
+let HelpDialog;
 let WaypointsDialog;
 let positionFromFix;
 
@@ -45,6 +46,7 @@ before(async () => {
   tracks = await server.ssrLoadModule('/src/chart/tracks.ts');
   ({ RouteEditor } = await server.ssrLoadModule('/src/components/RouteEditor.tsx'));
   ({ TrackSettings } = await server.ssrLoadModule('/src/components/TrackSettings.tsx'));
+  ({ HelpDialog } = await server.ssrLoadModule('/src/components/HelpDialog.tsx'));
   ({ WaypointsDialog } = await server.ssrLoadModule('/src/components/WaypointsDialog.tsx'));
   ({ positionFromFix } = await server.ssrLoadModule('/src/components/useDevicePosition.ts'));
 });
@@ -312,7 +314,7 @@ test('settings drawer contains track controls while charts, waypoints and routes
   const settings = html.match(/<nav id="settings-menu"[\s\S]*?<\/nav>/)?.[0];
   const main = html.match(/<nav id="main-menu"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(settings && main);
-  for (const text of ['Enable demo GPS', 'Enable GPS', 'Center map on GPS position', 'Heads up',
+  for (const text of ['Help', 'Enable demo GPS', 'Enable GPS', 'Center map on GPS position', 'Heads up',
     'Show GPS position', 'Show GPS speed and course', 'Debug panel', 'Open chart files', 'Chart visibility by zoom',
     'Record tracks', 'Tracks (0)']) {
     assert.ok(settings.includes(text), text);
@@ -330,6 +332,16 @@ test('settings drawer contains track controls while charts, waypoints and routes
   }));
   assert.match(settingsOpen, /id="settings-menu"[^>]*class="side-menu settings-menu open" aria-hidden="false"/);
   assert.match(settingsOpen, /id="main-menu"[^>]*aria-hidden="true"/);
+});
+
+test('built-in help covers the app controls and safety limitations', () => {
+  const html = renderToStaticMarkup(createElement(HelpDialog, { onClose() {} }));
+  assert.match(html, /role="dialog" aria-modal="true" aria-labelledby="help-title"/);
+  for (const topic of ['Do not use SeaChart for navigation', 'Open and manage charts', 'Move, zoom and align',
+    'GPS and display', 'Waypoints and distance', 'Routes', 'Tracks and storage', 'Debug panel']) {
+    assert.ok(html.includes(topic), topic);
+  }
+  assert.match(html, />Close<\/button>/);
 });
 
 test('route editor allows saving empty routes but starts only named routes with waypoints', () => {
@@ -663,6 +675,72 @@ test('GPS follow recentres only on new fixes and heads up retains the last valid
   assert.equal(viewport.rotation, -3 * Math.PI / 2);
   viewport.setPositionView(false, false);
   assert.equal(viewport.rotation, 0);
+});
+
+test('two-finger gestures do not rotate and north-up alignment disables heads up', () => {
+  const previousWindow = globalThis.window;
+  const previousObserver = globalThis.ResizeObserver;
+  const previousCancel = globalThis.cancelAnimationFrame;
+  globalThis.window = { devicePixelRatio: 1 };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.cancelAnimationFrame = () => {};
+  const canvas = {
+    getContext: () => null,
+    addEventListener() {}, removeEventListener() {}, setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+  };
+  const viewport = new ChartViewport(canvas, { clientWidth: 400, clientHeight: 300 });
+  try {
+    viewport.requestDraw = () => {};
+    viewport.view = { scale: 100, ox: 200, oy: 150 };
+    viewport.layers = [{
+      visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+      bounds: { x0: -100, x1: 100, y0: -100, y1: 100 }, destroy() {},
+    }];
+    viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+    const changes = [];
+    viewport.onRotationChange = value => changes.push(value);
+    const event = (type, id, x, y) => ({ type, pointerId: id, button: 0, clientX: x, clientY: y });
+    viewport.setPosition({ latitude: 0, longitude: 0, accuracy: 3, timestamp: Date.now(), course: 90 });
+    viewport.setPositionView(false, true);
+    assert.equal(viewport.rotation, -Math.PI / 2);
+    assert.deepEqual(changes, [true]);
+    let disabled = 0;
+    viewport.onDisableHeadsUp = () => { disabled++; return true; };
+    viewport.onPointerDown(event('pointerdown', 1, 150, 100));
+    viewport.onPointerDown(event('pointerdown', 2, 250, 100));
+    const scaleBeforePinch = viewport.view.scale;
+    viewport.onPointerMove(event('pointermove', 2, 300, 100));
+    assert.ok(viewport.view.scale > scaleBeforePinch, 'pinching still zooms');
+    assert.equal(disabled, 0, 'a straight pinch keeps heads up enabled');
+    viewport.onPointerUp(event('pointerup', 1, 150, 100));
+    viewport.onPointerUp(event('pointerup', 2, 300, 100));
+    viewport.onPointerDown(event('pointerdown', 1, 150, 100));
+    viewport.onPointerDown(event('pointerdown', 2, 250, 100));
+    const anchor = viewport.screenToWorld({ x: 200, y: 100 });
+    viewport.onPointerMove(event('pointermove', 2, 150, 200));
+    assert.equal(viewport.rotation, -Math.PI / 2, 'twisting does not change rotation');
+    assert.equal(disabled, 0, 'twisting does not disable heads up');
+    const projected = viewport.worldToScreen(anchor);
+    assert.ok(Math.hypot(projected.x - 150, projected.y - 150) < 1e-8);
+    viewport.onPointerUp(event('pointerup', 1, 150, 100));
+    viewport.onPointerUp(event('pointerup', 2, 150, 200));
+    viewport.onDisableHeadsUp = () => false;
+    viewport.alignNorth();
+    assert.equal(viewport.rotation, -Math.PI / 2, 'failed settings save prevents alignment');
+    viewport.onDisableHeadsUp = () => { disabled++; return true; };
+    viewport.alignNorth();
+    assert.equal(disabled, 1);
+    assert.equal(viewport.rotation, 0);
+    assert.deepEqual(changes, [true, false]);
+    viewport.setPosition({ latitude: 0, longitude: 0, accuracy: 3, timestamp: Date.now(), course: 180 });
+    assert.equal(viewport.rotation, 0, 'GPS does not override north-up alignment');
+  } finally {
+    viewport.destroy();
+    globalThis.window = previousWindow;
+    globalThis.ResizeObserver = previousObserver;
+    globalThis.cancelAnimationFrame = previousCancel;
+  }
 });
 
 test('rotated map selection, panning, zoom anchors and waypoint dragging agree across the date line', () => {

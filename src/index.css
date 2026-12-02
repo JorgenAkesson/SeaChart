@@ -986,6 +986,26 @@ button {
   font-size: 14px;
 }
 
+.help-dialog {
+  max-height: 100%;
+}
+
+.help-content {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.5;
+}
+
+.help-content h3 {
+  margin: 20px 0 6px;
+  font-size: 17px;
+  color: var(--navy);
+}
+
+.help-content p {
+  margin: 0 0 10px;
+}
+
 .dialog-error {
   color: #b00020;
 }

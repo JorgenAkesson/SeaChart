@@ -10,6 +10,7 @@ interface SideMenuProps {
   onClose: () => void;
   onCloseSettings: () => void;
   onOpenLocal: () => void;
+  onOpenHelp: () => void;
   demoActive: boolean;
   onDemoActiveChange: (enabled: boolean) => void;
   gpsEnabled: boolean;
@@ -59,6 +60,7 @@ export function SideMenu({
   onClose,
   onCloseSettings,
   onOpenLocal,
+  onOpenHelp,
   demoActive,
   onDemoActiveChange,
   gpsEnabled,
@@ -154,6 +156,9 @@ export function SideMenu({
       <div className={`scrim ${open || settingsOpen ? "visible" : ""}`} onClick={settingsOpen ? onCloseSettings : onClose} />
       <nav id="settings-menu" aria-label="Settings" className={`side-menu settings-menu ${settingsOpen ? "open" : ""}`} aria-hidden={!settingsOpen}>
         <div className="side-menu-header">Settings</div>
+        <button type="button" className="menu-item" onClick={onOpenHelp}>
+          <span className="menu-icon" aria-hidden="true">?</span> Help
+        </button>
         <label className="menu-item menu-debug-toggle">
           <input
             type="checkbox"
