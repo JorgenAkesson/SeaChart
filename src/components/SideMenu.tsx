@@ -229,7 +229,7 @@ export function SideMenu({
           <details className="menu-chart-list">
             <summary>Waypoints ({waypoints.length})</summary>
             <div className="menu-chart-filters">
-              <p>Tap the chart and choose Set waypoint to add a waypoint.</p>
+              <p>Press and hold the chart for one second and choose Set waypoint to add a waypoint.</p>
               <label>
                 Search waypoints
                 <input

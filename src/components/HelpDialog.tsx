@@ -43,7 +43,7 @@ export function HelpDialog({ onClose }: HelpDialogProps) {
           <p><strong>Chart visibility by zoom…</strong> in Settings controls automatic chart
             visibility using chart scale and the vertical map span in nautical miles. Charts
             without a valid scale are shown at every zoom and flagged in the chart list.
-            If none qualify, the least-detailed enabled charts remain visible.
+            Where qualifying chart outlines leave gaps, the least-detailed enabled charts fill them first.
             Manually disabled charts remain hidden. If a chart is missing, check its switch and
             the zoom visibility settings.</p>
 
@@ -67,17 +67,17 @@ export function HelpDialog({ onClose }: HelpDialogProps) {
             direction; it is not a planned route.</p>
 
           <h3>Waypoints and distance</h3>
-          <p>Tap a visible georeferenced WGS84 chart and choose <strong>Set waypoint</strong>.
+          <p>Press and hold a visible georeferenced WGS84 chart for one second, then choose <strong>Set waypoint</strong>.
             Tap a waypoint to edit it, or press and hold, then drag to move it. In the main
             menu, <strong>Waypoints</strong> lets you search, find, edit, delete or navigate to
             saved points. Deleting a waypoint also removes it from routes.</p>
-          <p>Tap the chart and choose <strong>Distance to here</strong> for a live distance
+          <p>Press and hold the chart and choose <strong>Distance to here</strong> for a live distance
             from GPS; use <strong>Clear distance</strong> to remove it. Select
             <strong> Stop navigation</strong> to stop waypoint or route navigation. GPS
             uncertainty can cause a missed or incorrect arrival; watch for accuracy warnings.</p>
 
           <h3>Routes</h3>
-          <p>Tap the chart and choose <strong>Create route</strong>. Select waypoint markers in
+          <p>Press and hold the chart and choose <strong>Create route</strong>. Select waypoint markers in
             sailing order, name the route and save it. The floating editor can be moved or
             hidden; use its controls to reorder or remove points. Open <strong>Routes</strong> in
             the main menu to start, edit or delete a saved route. A route needs at least one

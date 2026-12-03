@@ -31,7 +31,7 @@ export function RoutesSettings({
         <p>Save or cancel route editing before changing routes.</p>
       )}
       <p>
-        To create a route, tap the map and choose Create route. Start selects
+        To create a route, press and hold the map for one second and choose Create route. Start selects
         the first waypoint.
       </p>
       <p>Arrival uses 0.005 NM (9.26 m) radius.</p>

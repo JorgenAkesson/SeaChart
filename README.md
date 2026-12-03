@@ -33,7 +33,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
   - **Waypoints** – expand the menu section to view saved waypoints, edit their names and
     latitude/longitude in decimal degrees, or delete them. Search by name or number, select
     individual results or all filtered results, and delete selected points. Changing the
-    search clears the selection. To create one, tap or click a position on a visible,
+    search clears the selection. To create one, press and hold a position on a visible,
     georeferenced WGS84 chart, choose **Set waypoint**, then save the proposed name and coordinates.
     Small purple markers show each waypoint's name; tap or click a marker to edit it.
     **Remove waypoint** in the edit dialog deletes the saved waypoint and its references from all routes.
@@ -54,11 +54,11 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     (9.26 m), or when the target is deleted, and does not resume after an app restart. GPS uncertainty can exceed
     that radius and cause an incorrect or missed arrival; an accuracy warning is shown when it
     does. This display does not account for obstacles or chart errors and must not be used for navigation.
-  - Tap or click the chart and choose **Distance to here** to show a line and live rhumb-line
+  - Press and hold the chart and choose **Distance to here** to show a line and live rhumb-line
     distance from the current GPS position. It waits for a position if GPS is unavailable;
-    Tap the chart again or use **Clear distance** to remove it. This measurement is independent of waypoint navigation,
+    Press and hold the chart again or use **Clear distance** to remove it. This measurement is independent of waypoint navigation,
     is not saved across app restarts, and is not for navigation.
-    Dismiss the chart options menu by tapping outside it or pressing Escape.
+    The chart options menu opens after holding for one second; dismiss it by tapping outside or pressing Escape.
   - **Chart visibility by zoom…** – saved automatic visibility rules use the KAP header's
     `KNP/SC` scale denominator, not filenames or chart-name prefixes. Default bands:
     denominators at least 1,000,000 are always allowed; at least 200,000 appear at 30 NM
@@ -70,9 +70,10 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Pan, zoom and screen-height changes update filtering without changing the zoom-reference
     bounds or manual visibility. Charts with missing, nonpositive or nonfinite scales are
     allowed at all zoom levels and flagged in the chart list for manual review.
-    If no enabled chart qualifies, enabled charts with the largest scale denominator remain
-    visible. Without georeferencing, only overview charts and charts without a valid scale
-    qualify unless this fallback is needed.
+    Where qualifying chart outlines leave the view uncovered, enabled charts with the largest
+    scale denominators fill those areas, followed by more detailed charts if needed. The fallback
+    uses chart outlines rather than transparent gaps within them. Without georeferencing, only
+    overview charts and charts without a valid scale qualify unless this fallback is needed.
     Manually disabled charts remain hidden in every case.
     Older name-based and multiplier settings are replaced with these scale defaults, preserving
     the enabled/disabled switch and notifying the user.
@@ -86,14 +87,14 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     on the device and reset when tracking stops.
   - **Routes** – expand this section in the side menu, alongside Waypoints and Charts,
     to view saved routes and **Start**, **Edit**, or **Delete** them.
-    To create one, tap a georeferenced WGS84 chart and choose **Create route** below
+    To create one, press and hold a georeferenced WGS84 chart and choose **Create route** below
     **Distance to here**. Creating or editing opens a floating, movable editor that leaves
     the map interactive. Drag its title bar (or focus it and use the arrow keys) to move it
     out of the way. You can also use **Hide editor** and **Show route editor** without losing
     draft changes.
     Tap waypoint markers in sailing order; selected markers are highlighted
     and numbered. Tap again to remove a selection, or use **Up**, **Down**, and **Remove** in
-    the route editor. Tap the map and choose **New waypoint for route**, then **Save and add to
+    the route editor. Press and hold the map and choose **New waypoint for route**, then **Save and add to
     route** to create and include a waypoint. Name and save the route; Cancel discards route edits
     but keeps any newly saved waypoints.
     Routes reference shared waypoints: deleting a route or removing one of its members never

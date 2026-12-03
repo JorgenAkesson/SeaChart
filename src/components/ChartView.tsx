@@ -183,6 +183,7 @@ export function ChartView({
   const [rotated, setRotated] = useState(false);
   const [zoom, setZoom] = useState<ZoomState>({ factor: 1, min: 0.5, max: 1 });
   const [scaleBar, setScaleBar] = useState<NauticalScaleBar>();
+  const [visibleLayerIds, setVisibleLayerIds] = useState<string[]>();
   const [waypointError, setWaypointError] = useState<string>();
   const [cacheError, setCacheError] = useState<string>();
   const [chartMenu, setChartMenu] = useState<{
@@ -193,13 +194,15 @@ export function ChartView({
   const [distanceTarget, setDistanceTarget] = useState<WaypointPosition>();
   const effectiveLayers = useMemo(
     () => {
-      const visible = new Set(visibleChartLayers(layers, zoom.verticalNm, zoomVisibility));
+      const visible = visibleLayerIds
+        ? new Set(visibleLayerIds)
+        : new Set(visibleChartLayers(layers, zoom.verticalNm, zoomVisibility).map((layer) => layer.id));
       return layers.map((layer) => ({
         ...layer,
-        visible: visible.has(layer),
+        visible: layer.visible && visible.has(layer.id),
       }));
     },
-    [layers, zoom.verticalNm, zoomVisibility],
+    [layers, zoom.verticalNm, zoomVisibility, visibleLayerIds],
   );
   const visibleCharts = effectiveLayers.filter((layer) => layer.visible);
   const chartError = positionChartError(effectiveLayers);
@@ -335,8 +338,13 @@ export function ChartView({
         );
       }
     };
-    viewport.onDraw = (center, geo, nextZoom, nextScaleBar) => {
+    viewport.onDraw = (center, geo, nextZoom, nextScaleBar, visibleIds) => {
       persistView();
+      setVisibleLayerIds((current) =>
+        current && current.length === visibleIds.length && current.every((id, index) => id === visibleIds[index])
+          ? current
+          : visibleIds,
+      );
       setZoom((current) =>
         current.factor === nextZoom.factor &&
         current.min === nextZoom.min &&
@@ -490,7 +498,7 @@ export function ChartView({
       viewportRef.current?.setPosition(currentFix, positionMode === "demo") ??
         false,
     );
-  }, [layers, currentFix, positionMode, zoom.verticalNm, zoomVisibility]);
+  }, [layers, currentFix, positionMode, zoom.verticalNm, zoomVisibility, visibleLayerIds]);
 
   const readyCount = layers.filter((l) => decoded[l.id] !== undefined).length;
   const geo = layers.some((l) => isGeoreferenced(l.chart));

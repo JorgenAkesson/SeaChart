@@ -68,7 +68,7 @@ export function ZoomVisibilityDialog({ settings, onCancel, onSave }: ZoomVisibil
           <input type="number" min="0" step="any" value={harbourNm} onChange={event => setHarbourNm(event.target.value)} disabled={busy} />
         </label>
         <p>Charts appear when the top-to-bottom map distance is at or below their band's limit.
-          If no enabled chart qualifies, the least-detailed enabled charts remain visible.
+          Where qualifying chart outlines leave gaps, the least-detailed enabled charts fill them first.
           Without a georeferenced view, only overview charts and charts without a valid scale qualify,
           unless the fallback is needed.</p>
         {!valid && <div className="dialog-error" role="alert">Enter positive, strictly decreasing scale thresholds and NM limits.</div>}

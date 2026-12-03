@@ -7,10 +7,13 @@ import { validWaypointPosition, type Waypoint, type WaypointPosition } from './w
 import { visibleChartLayers, DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './zoomVisibility';
 import { isSavedMapView, type SavedMapView } from './mapViewStorage';
 import type { MovementTrack } from './tracks';
+import { selectChartCoverage, type CoverageSelection } from './chartCoverage';
+import type { Polygon } from 'polygon-clipping';
 
 /** Maximum zoom: device-independent pixels per chart pixel of the most detailed chart. */
 const MAX_PIXEL_ZOOM = 16;
 const DOUBLE_TAP_MS = 350;
+const CHART_MENU_HOLD_MS = 1000;
 const WAYPOINT_TAP_RADIUS = 22;
 const MAX_WAYPOINT_TAP_MS = 500;
 const WAYPOINT_HOLD_MS = 500;
@@ -31,7 +34,7 @@ export interface ZoomState {
  */
 export class ChartViewport {
   /** Called after each drawn frame with the world point at the centre of the view. */
-  onDraw?: (center: Point, geo: boolean, zoom: ZoomState, scaleBar?: NauticalScaleBar) => void;
+  onDraw?: (center: Point, geo: boolean, zoom: ZoomState, scaleBar: NauticalScaleBar | undefined, visibleIds: string[]) => void;
   onLayerReady?: (id: string, decodeMs: number) => void;
   onLayerError?: (id: string, message: string) => void;
   onCacheError?: (message: string) => void;
@@ -83,11 +86,13 @@ export class ChartViewport {
   private navigationTarget: Waypoint | undefined;
   private distanceTarget: WaypointPosition | undefined;
   private zoomVisibility: ZoomVisibilitySettings = DEFAULT_ZOOM_VISIBILITY;
+  private coverageCache?: { layers: ChartLayer[]; key: string; selection: CoverageSelection<ChartLayer> };
   private size = { w: 0, h: 0 };
   private frame = 0;
   private readonly pointers = new Map<number, Point>();
   private tap: (Point & { t: number; moved: boolean }) | null = null;
   private lastTap: (Point & { t: number }) | null = null;
+  private chartMenuPointerId: number | undefined;
   private tapTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly observer: ResizeObserver;
   private readonly canvas: HTMLCanvasElement;
@@ -253,15 +258,16 @@ export class ChartViewport {
     this.tapTimer = undefined;
     this.tap = null;
     this.lastTap = null;
+    this.chartMenuPointerId = undefined;
   }
 
-  private clearWaypointHold() {
+  private clearHold() {
     if (this.holdTimer !== undefined) clearTimeout(this.holdTimer);
     this.holdTimer = undefined;
   }
 
   private cancelWaypointDrag() {
-    this.clearWaypointHold();
+    this.clearHold();
     if (!this.waypointDrag) return;
     this.waypointDrag = undefined;
     this.canvas.style.cursor = '';
@@ -314,7 +320,31 @@ export class ChartViewport {
   }
 
   private get visibleLayers(): ChartLayer[] {
-    return visibleChartLayers(this.layers, this.verticalNm, this.zoomVisibility);
+    const selection = this.coverageSelection;
+    const selected = new Set([...selection.allowed, ...selection.fallback.map(({ layer }) => layer)]);
+    return this.layers.filter((layer) => selected.has(layer));
+  }
+
+  private get coverageSelection(): CoverageSelection<ChartLayer> {
+    const view = this.view;
+    if (!view || !this.size.w || !this.size.h) {
+      return { allowed: visibleChartLayers(this.layers, this.verticalNm, this.zoomVisibility), fallback: [] };
+    }
+    const key = JSON.stringify([
+      view.scale, view.ox, view.oy, this.rotation, this.size.w, this.size.h, this.zoomVisibility,
+      this.layers.map((layer) => [layer.visible, layer.geo, layer.chart.kap?.scale]),
+    ]);
+    if (this.coverageCache?.layers === this.layers && this.coverageCache.key === key) return this.coverageCache.selection;
+    const corners = [
+      this.screenToWorld({ x: 0, y: 0 }),
+      this.screenToWorld({ x: this.size.w, y: 0 }),
+      this.screenToWorld({ x: this.size.w, y: this.size.h }),
+      this.screenToWorld({ x: 0, y: this.size.h }),
+    ];
+    const viewport: Polygon = [corners.map(({ x, y }) => [x, y])];
+    const selection = selectChartCoverage(this.layers, viewport, this.verticalNm, this.zoomVisibility);
+    this.coverageCache = { layers: this.layers, key, selection };
+    return selection;
   }
 
   private get verticalNm(): number | undefined {
@@ -481,9 +511,29 @@ export class ChartViewport {
     ctx.fillStyle = SEA_COLOR;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     let complete = true;
+    const selection = this.coverageSelection;
     const visibleLayers = this.visibleLayers;
-    for (const [index, layer] of visibleLayers.entries()) {
-      if (!layer.draw(ctx, { ...view, rotation: this.rotation }, dpr, visibleLayers.length - index)) complete = false;
+    const rotatedView = { ...view, rotation: this.rotation };
+    const toDevice = viewToDevice(rotatedView, this.canvas.width, this.canvas.height, dpr);
+    for (const { layer, region } of selection.fallback) {
+      ctx.save();
+      ctx.setTransform(toDevice.a, toDevice.b, toDevice.c, toDevice.d, toDevice.e, toDevice.f);
+      ctx.beginPath();
+      for (const polygon of region) {
+        for (const ring of polygon) {
+          for (const [index, [x, y]] of ring.entries()) {
+            if (index === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.closePath();
+        }
+      }
+      ctx.clip('evenodd');
+      if (!layer.draw(ctx, rotatedView, dpr, visibleLayers.length - visibleLayers.indexOf(layer))) complete = false;
+      ctx.restore();
+    }
+    for (const layer of selection.allowed) {
+      if (!layer.draw(ctx, rotatedView, dpr, visibleLayers.length - visibleLayers.indexOf(layer))) complete = false;
     }
     this.tileCache.endFrame();
     const compatible = !positionChartError(visibleLayers);
@@ -620,6 +670,7 @@ export class ChartViewport {
       this.layers[0].geo,
       { factor: view.scale / fitScale, min: min / fitScale, max: max / fitScale, verticalNm: this.verticalNm },
       scaleBar,
+      visibleLayers.map((layer) => layer.id),
     );
   }
 
@@ -702,6 +753,7 @@ export class ChartViewport {
     this.tap = this.pointers.size === 1 ? { ...p, t: performance.now(), moved: false } : null;
     if (this.pointers.size !== 1) {
       this.cancelWaypointDrag();
+      this.chartMenuPointerId = undefined;
       this.lastTap = null;
       return;
     }
@@ -719,6 +771,16 @@ export class ChartViewport {
         this.canvas.style.cursor = 'grabbing';
         this.requestDraw();
       }, WAYPOINT_HOLD_MS);
+    } else if (!waypoint && this.onChartTap) {
+      this.holdTimer = setTimeout(() => {
+        this.holdTimer = undefined;
+        if (!this.tap || this.tap.moved || this.pointers.size !== 1 || !this.pointers.has(e.pointerId) || this.waypointAt(p)) return;
+        this.tap = null;
+        this.lastTap = null;
+        this.chartMenuPointerId = e.pointerId;
+        const rect = this.canvas.getBoundingClientRect();
+        this.onChartTap?.(p.x + rect.left, p.y + rect.top);
+      }, CHART_MENU_HOLD_MS);
     }
   };
 
@@ -726,6 +788,10 @@ export class ChartViewport {
     const prev = this.pointers.get(e.pointerId);
     if (!prev) return;
     const p = this.localPoint(e);
+    if (this.chartMenuPointerId === e.pointerId) {
+      this.pointers.set(e.pointerId, p);
+      return;
+    }
     if (this.waypointDrag?.pointerId === e.pointerId) {
       this.pointers.set(e.pointerId, p);
       this.moveHeldWaypoint(p);
@@ -734,7 +800,7 @@ export class ChartViewport {
     const panStart = this.holdTimer !== undefined && this.tap ? this.tap : prev;
     if (this.tap && Math.hypot(p.x - this.tap.x, p.y - this.tap.y) > 10) this.tap.moved = true;
     if (this.holdTimer !== undefined) {
-      if (this.tap?.moved) this.clearWaypointHold();
+      if (this.tap?.moved) this.clearHold();
       else {
         this.pointers.set(e.pointerId, p);
         return;
@@ -769,7 +835,12 @@ export class ChartViewport {
 
   private onPointerUp = (e: PointerEvent) => {
     if (!this.pointers.has(e.pointerId)) return;
-    this.clearWaypointHold();
+    this.clearHold();
+    if (this.chartMenuPointerId === e.pointerId) {
+      this.chartMenuPointerId = undefined;
+      this.pointers.delete(e.pointerId);
+      return;
+    }
     if (this.waypointDrag?.pointerId === e.pointerId) {
       if (e.type === 'pointerup') this.moveHeldWaypoint(this.localPoint(e));
       const drag = this.waypointDrag;
@@ -784,22 +855,21 @@ export class ChartViewport {
     if (!tap || tap.moved || e.type !== 'pointerup') return;
 
     const now = performance.now();
+    if (now - tap.t > MAX_WAYPOINT_TAP_MS) {
+      this.lastTap = null;
+      return;
+    }
     const last = this.lastTap;
     if (last && now - last.t < DOUBLE_TAP_MS && Math.hypot(tap.x - last.x, tap.y - last.y) < 40) {
       this.lastTap = null;
       this.zoomAt(2, tap.x, tap.y);
     } else {
       this.lastTap = { x: tap.x, y: tap.y, t: now };
-      if (now - tap.t > MAX_WAYPOINT_TAP_MS) return;
       const waypoint = this.waypointAt(tap);
+      if (!waypoint) return;
       this.tapTimer = setTimeout(() => {
         this.tapTimer = undefined;
-        if (waypoint) {
-          if (this.waypointAt(tap)?.number === waypoint.number) this.onWaypointTap?.(waypoint.number);
-        } else if (!this.waypointAt(tap)) {
-          const rect = this.canvas.getBoundingClientRect();
-          this.onChartTap?.(tap.x + rect.left, tap.y + rect.top);
-        }
+        if (this.waypointAt(tap)?.number === waypoint.number) this.onWaypointTap?.(waypoint.number);
       }, DOUBLE_TAP_MS);
     }
   };

@@ -4,13 +4,16 @@ import { createServer } from 'vite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import polygonClipping from 'polygon-clipping';
 
 let server;
 let position;
 let ChartViewport;
+let ChartLayer;
 let demoPosition;
 let advanceDemoPosition;
 let zoomVisibility;
+let chartCoverage;
 let chartFiles;
 let georef;
 let waypoints;
@@ -33,8 +36,10 @@ before(async () => {
   server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
   position = await server.ssrLoadModule('/src/chart/position.ts');
   ({ ChartViewport } = await server.ssrLoadModule('/src/chart/ChartViewport.ts'));
+  ({ ChartLayer } = await server.ssrLoadModule('/src/chart/ChartLayer.ts'));
   ({ demoPosition, advanceDemoPosition } = await server.ssrLoadModule('/src/chart/demoPosition.ts'));
   zoomVisibility = await server.ssrLoadModule('/src/chart/zoomVisibility.ts');
+  chartCoverage = await server.ssrLoadModule('/src/chart/chartCoverage.ts');
   chartFiles = await server.ssrLoadModule('/src/chart/chartFile.ts');
   georef = await server.ssrLoadModule('/src/chart/georef.ts');
   waypoints = await server.ssrLoadModule('/src/chart/waypoints.ts');
@@ -91,6 +96,24 @@ function catalogChart(prefix, fileName = 'panel.kap', name = 'Varberg', number =
 function scaledChart(scale, fileName = 'panel.kap') {
   const chart = catalogChart('Unrelated', fileName);
   return { ...chart, kap: { ...chart.kap, scale } };
+}
+
+function rectangle(x0, y0, x1, y1) {
+  return [[[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]];
+}
+
+function coveredLayer(id, scale, bounds, visible = true) {
+  const { x0, y0, x1, y1 } = bounds;
+  return { id, visible, geo: true, density: 1000, chart: scaledChart(scale), bounds, coverage: rectangle(x0, y0, x1, y1) };
+}
+
+function coverageArea(multiPolygon) {
+  const ringArea = (ring) => Math.abs(ring.reduce((sum, point, index) => {
+    const next = ring[(index + 1) % ring.length];
+    return sum + point[0] * next[1] - next[0] * point[1];
+  }, 0) / 2);
+  return multiPolygon.reduce((sum, polygon) => sum + ringArea(polygon[0]) -
+    polygon.slice(1).reduce((holes, ring) => holes + ringArea(ring), 0), 0);
 }
 
 function layer(datum, visible = true, refs = [
@@ -1528,6 +1551,7 @@ test('zoom visibility rejects invalid settings and preserves manual visibility a
   viewport.requestDraw = () => {};
   viewport.layers = ['1.kap', '12.kap', '123.kap', '1234.kap'].map((fileName, index) => ({
     visible: true, geo: true, density: 1000, chart: scaledChart([1_600_000, 250_000, 50_000, 10_000][index], fileName), bounds: { x0: 0, x1: 2, y0: 0, y1: 2 },
+    coverage: rectangle(0, 0, 2, 2),
   }));
   const limits = viewport.scaleLimits();
   const fitScale = viewport.fitScale;
@@ -1543,27 +1567,106 @@ test('zoom visibility rejects invalid settings and preserves manual visibility a
 });
 
 test('filtering falls back to the least-detailed enabled charts when none qualify', () => {
-  const viewport = makeViewport();
-  viewport.size = { w: 200, h: 200 };
-  viewport.layers = [250_000, 250_000, 50_000, 1_600_000].map((scale, index) => ({
+  let layers = [250_000, 250_000, 50_000, 1_600_000].map((scale, index) => ({
     id: String(index), geo: true, visible: index !== 3, chart: scaledChart(scale),
   }));
-  setVerticalSpan(viewport, 100);
-  const selected = () => viewport.visibleLayers.map((layer) => layer.id);
-  assert.deepEqual(selected(), ['0', '1']);
-  viewport.layers[0].visible = false;
-  assert.deepEqual(selected(), ['1']);
-  setVerticalSpan(viewport, 10);
-  assert.deepEqual(selected(), ['1', '2']);
-  viewport.layers[1].visible = false;
-  viewport.layers[2].visible = false;
-  assert.deepEqual(selected(), []);
+  const selected = (span) => zoomVisibility.visibleChartLayers(layers, span, zoomVisibility.DEFAULT_ZOOM_VISIBILITY).map((layer) => layer.id);
+  assert.deepEqual(selected(100), ['0', '1']);
+  layers[0].visible = false;
+  assert.deepEqual(selected(100), ['1']);
+  assert.deepEqual(selected(10), ['1', '2']);
+  layers[1].visible = false;
+  layers[2].visible = false;
+  assert.deepEqual(selected(100), []);
+  layers = [{ id: 'single', geo: true, visible: true, chart: scaledChart(10_000) }];
+  assert.deepEqual(selected(100), ['single']);
+  assert.deepEqual(selected(undefined), ['single']);
+});
 
-  viewport.layers = [{ id: 'single', geo: true, visible: true, chart: scaledChart(10_000) }];
-  setVerticalSpan(viewport, 100);
-  assert.deepEqual(selected(), ['single']);
-  viewport.view = null;
-  assert.deepEqual(selected(), ['single']);
+test('fallback covers only uncovered regions, choosing larger denominators before smaller ones', () => {
+  const box = (x0, y0, x1, y1) => ({ x0, y0, x1, y1 });
+  const layers = [
+    coveredLayer('eligible-elsewhere', 1_600_000, box(20, 0, 21, 1)),
+    coveredLayer('eligible', 1_600_000, box(0, 0, 2, 4)),
+    coveredLayer('coastal', 250_000, box(0, 0, 3, 4)),
+    coveredLayer('detail', 50_000, box(0, 0, 4, 4)),
+    coveredLayer('covered', 10_000, box(0, 0, 4, 4)),
+    coveredLayer('disabled', 500_000, box(0, 0, 4, 4), false),
+    coveredLayer('offscreen', 250_000, box(30, 0, 31, 1)),
+  ];
+  const selected = chartCoverage.selectChartCoverage(layers, rectangle(0, 0, 4, 4)[0], 100, zoomVisibility.DEFAULT_ZOOM_VISIBILITY);
+  assert.deepEqual(selected.allowed.map((layer) => layer.id), ['eligible-elsewhere', 'eligible']);
+  assert.deepEqual(selected.fallback.map(({ layer }) => layer.id), ['coastal', 'detail']);
+  assert.deepEqual(selected.fallback.map(({ region }) => coverageArea(region)), [4, 4]);
+  assert.ok(selected.fallback[0].region.flat(2).every(([x]) => x >= 2 && x <= 3));
+  assert.ok(selected.fallback[1].region.flat(2).every(([x]) => x >= 3 && x <= 4));
+});
+
+test('fallback respects concave accepted PLY outlines and raster footprints across the date line', () => {
+  const point = (x, y) => {
+    const { lat, lon } = georef.worldToLatLon(x, y);
+    return { lat, lon };
+  };
+  const refs = [
+    { x: 0, y: 0, ...point(179, 0) },
+    { x: 10, y: 0, ...point(181, 0) },
+    { x: 0, y: 10, ...point(179, 2) },
+  ];
+  const border = [[179, 0], [181, 0], [181, 1], [180, 1], [180, 2], [179, 2]].map(([x, y]) => point(x, y));
+  const chart = { data: new Uint8Array(), kap: { width: 10, height: 10, refs, border, scale: 1_600_000 } };
+  const eligible = new ChartLayer({ id: 'outline', visible: true, chart }, {});
+  const fallback = coveredLayer('fallback', 250_000, { x0: 179, y0: 0, x1: 181, y1: 2 });
+  const selected = chartCoverage.selectChartCoverage([eligible, fallback], rectangle(179, 0, 181, 2)[0], 100, zoomVisibility.DEFAULT_ZOOM_VISIBILITY);
+  assert.ok(Math.abs(coverageArea(eligible.coverage) - 3) < 1e-8);
+  assert.equal(selected.fallback.length, 1);
+  assert.ok(Math.abs(coverageArea(selected.fallback[0].region) - 1) < 1e-8);
+  assert.ok(coverageArea(polygonClipping.difference(selected.fallback[0].region, rectangle(180, 1, 181, 2))) < 1e-8);
+});
+
+test('rotated viewport excludes charts that intersect only its bounding box', () => {
+  const diamond = [[[180, -1], [181, 0], [180, 1], [179, 0], [180, -1]]];
+  const layers = [
+    coveredLayer('outside-diamond', 250_000, { x0: 179, y0: -1, x1: 179.4, y1: -0.6 }),
+    coveredLayer('inside', 50_000, { x0: 179.8, y0: -0.2, x1: 180.2, y1: 0.2 }),
+  ];
+  const result = chartCoverage.selectChartCoverage(layers, diamond, 100, zoomVisibility.DEFAULT_ZOOM_VISIBILITY);
+  assert.deepEqual(result.fallback.map(({ layer }) => layer.id), ['inside']);
+  assert.ok(Math.abs(coverageArea(result.fallback[0].region) - 0.16) < 1e-8);
+});
+
+test('viewport clips fallback drawing to uncovered areas and reports the same selected charts', () => {
+  const viewport = makeViewport();
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 100, ox: 100, oy: 100 };
+  viewport.requestDraw = () => {};
+  const operations = [];
+  const ctx = {
+    setTransform() {}, fillRect() {}, save() {}, restore() {}, beginPath() {}, closePath() {},
+    moveTo() {}, lineTo() {}, clip: (rule) => operations.push(['clip', rule]),
+  };
+  viewport.canvas = { width: 200, height: 200, getContext: () => ctx };
+  viewport.layers = [
+    coveredLayer('eligible', 1_600_000, { x0: -1, y0: -1, x1: 0, y1: 1 }),
+    coveredLayer('fallback', 250_000, { x0: -1, y0: -1, x1: 1, y1: 1 }),
+    coveredLayer('covered', 50_000, { x0: -1, y0: -1, x1: 1, y1: 1 }),
+    coveredLayer('offscreen', 250_000, { x0: 10, y0: 10, x1: 11, y1: 11 }),
+  ];
+  for (const layer of viewport.layers) layer.draw = () => { operations.push(['draw', layer.id]); return true; };
+  let visibleIds;
+  viewport.onDraw = (_center, _geo, _zoom, _bar, ids) => { visibleIds = ids; };
+  const oldWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  try {
+    viewport.draw();
+    assert.deepEqual(operations, [['clip', 'evenodd'], ['draw', 'fallback'], ['draw', 'eligible']]);
+    assert.deepEqual(visibleIds, ['eligible', 'fallback']);
+    assert.ok(Math.abs(coverageArea(viewport.coverageSelection.fallback[0].region) - 2) < 1e-8);
+    viewport.view = { scale: 100, ox: -1000, oy: -1000 };
+    assert.deepEqual(viewport.visibleLayers.map((layer) => layer.id), ['eligible', 'offscreen']);
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window;
+    else globalThis.window = oldWindow;
+  }
 });
 
 test('adding a BSB catalog does not change scale-based filtering or replace the layer', () => {
@@ -1576,6 +1679,7 @@ test('adding a BSB catalog does not change scale-based filtering or replace the 
   const existing = {
     id: 'panel', chart: oldChart, visible: true, geo: true, density: 1000,
     bounds: { x0: 0, x1: 2, y0: 0, y1: 2 },
+    coverage: rectangle(0, 0, 2, 2),
     setVisible(visible) { this.visible = visible; },
   };
   viewport.layers = [existing];
@@ -1606,6 +1710,7 @@ test('filtering follows screen height and latitude even when the zoom multiplier
   viewport.layers = [1_600_000, 250_000].map((scale) => ({
     geo: true, visible: true, density: 1000, chart: scaledChart(scale),
     bounds: { x0: -180, x1: 180, y0: -180, y1: 180 },
+    coverage: rectangle(-180, -180, 180, 180),
   }));
   const factor = viewport.view.scale / viewport.fitScale;
   assert.ok(viewport.verticalNm < 30);
@@ -1751,7 +1856,7 @@ test('chart coordinates and named markers follow map transforms across the date 
   }
 });
 
-test('chart and waypoint taps preserve drag, pinch, double-tap and cancelled gestures', async () => {
+test('chart and waypoint taps preserve drag, pinch, double-tap and cancelled gestures', async (t) => {
   const ctx = { setTransform() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} };
   const canvas = {
     getContext: () => ctx, addEventListener() {}, removeEventListener() {}, setPointerCapture() {},
@@ -1803,10 +1908,49 @@ test('chart and waypoint taps preserve drag, pinch, double-tap and cancelled ges
     assert.deepEqual(chartTaps, []);
 
     viewport.cancelTap();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     viewport.onPointerDown(event('pointerdown', 70, 100));
+    t.mock.timers.tick(999);
     viewport.onPointerUp(event('pointerup', 70, 100));
-    await delay(400);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(chartTaps, []);
+
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown', 70, 100));
+    t.mock.timers.tick(999);
+    assert.deepEqual(chartTaps, []);
+    t.mock.timers.tick(1);
     assert.deepEqual(chartTaps, [[100, 150]]);
+    let heldPans = 0;
+    viewport.panBy = () => { heldPans++; };
+    viewport.onPointerMove(event('pointermove', 100, 100));
+    viewport.onPointerUp(event('pointerup', 100, 100));
+    t.mock.timers.tick(1000);
+    assert.equal(heldPans, 0);
+    assert.equal(chartTaps.length, 1);
+    viewport.panBy = () => {};
+
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown', 70, 100));
+    viewport.onPointerMove(event('pointermove', 100, 100));
+    t.mock.timers.tick(1000);
+    viewport.onPointerUp(event('pointerup', 100, 100));
+    assert.equal(chartTaps.length, 1);
+
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown', 70, 100));
+    viewport.onPointerUp(event('pointercancel', 70, 100));
+    t.mock.timers.tick(1000);
+    assert.equal(chartTaps.length, 1);
+
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown', 70, 100));
+    viewport.onPointerDown(event('pointerdown', 100, 100, 2));
+    t.mock.timers.tick(1000);
+    viewport.onPointerUp(event('pointerup', 70, 100, 1));
+    viewport.onPointerUp(event('pointerup', 100, 100, 2));
+    assert.equal(chartTaps.length, 1);
+    t.mock.timers.reset();
 
     viewport.cancelTap();
     tap(); tap();
@@ -1820,8 +1964,17 @@ test('chart and waypoint taps preserve drag, pinch, double-tap and cancelled ges
       viewport.onPointerDown(event('pointerdown', 70, 100));
       viewport.onPointerUp(event('pointerup', 70, 100));
     }
-    await delay(400);
+    await delay(1050);
     assert.equal(zooms, 2);
+    assert.equal(chartTaps.length, 1);
+
+    viewport.cancelTap();
+    viewport.onPointerDown(event('pointerdown', 70, 100));
+    viewport.onPointerUp(event('pointerup', 70, 100));
+    viewport.onPointerDown(event('pointerdown', 70, 100));
+    viewport.onPointerMove(event('pointermove', 100, 100));
+    viewport.onPointerUp(event('pointerup', 100, 100));
+    await delay(1050);
     assert.equal(chartTaps.length, 1);
 
     viewport.cancelTap();

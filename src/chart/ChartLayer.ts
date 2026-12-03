@@ -11,6 +11,7 @@ import {
   type Point,
 } from './georef';
 import type { ChartTileCache } from './ChartTileCache';
+import polygonClipping, { type MultiPolygon, type Polygon } from 'polygon-clipping';
 
 /** A chart in the layer stack, as managed by the app. */
 export interface LayerSpec {
@@ -91,6 +92,7 @@ export class ChartLayer {
   readonly toWorld: Affine;
   /** World bounding box of the charted area. */
   readonly bounds: Bounds;
+  readonly coverage: MultiPolygon;
   /** Chart pixels per world unit. */
   readonly density: number;
   visible = true;
@@ -113,12 +115,15 @@ export class ChartLayer {
     this.density = 1 / Math.sqrt(Math.abs(this.toWorld.a * this.toWorld.d - this.toWorld.b * this.toWorld.c));
 
     const m = this.toWorld;
-    const raster = boundsOf([
+    const rasterPoints = [
       applyAffine(m, 0, 0),
       applyAffine(m, this.width, 0),
-      applyAffine(m, 0, this.height),
       applyAffine(m, this.width, this.height),
-    ]);
+      applyAffine(m, 0, this.height),
+    ];
+    const raster = boundsOf(rasterPoints);
+    const polygon = (points: Point[]): Polygon => [points.map(({ x, y }) => [x, y])];
+    this.coverage = [polygon(rasterPoints)];
     this.bounds = raster;
 
     if (this.geo && kap.border.length >= 3) {
@@ -130,6 +135,7 @@ export class ChartLayer {
       if (inter.x1 > inter.x0 && inter.y1 > inter.y0 && polygonArea(poly) > rasterArea * 0.05) {
         this.clip = poly;
         this.bounds = inter;
+        this.coverage = polygonClipping.intersection(this.coverage, polygon(poly));
       }
     }
 
