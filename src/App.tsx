@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChartView, type ChartViewHandle } from './components/ChartView';
 import { SideMenu } from './components/SideMenu';
-import { chartTitle, loadChartFile, matchCatalogs, type ChartFile } from './chart/chartFile';
+import { chartTitle, loadLocalChartFile, matchCatalogs, type ChartFile } from './chart/chartFile';
 import { isGeoreferenced, type LayerSpec } from './chart/ChartLayer';
 import { loadSavedLayers, saveLayers, loadZoomVisibility, saveZoomVisibility, loadWaypoints, loadRoutes, saveWaypointRoutes } from './chart/chartStorage';
 import { WAYPOINT_ARRIVAL_NM, type PositionMode } from './chart/position';
-import { DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './chart/zoomVisibility';
+import { chartHasValidScale, DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './chart/zoomVisibility';
 import { ZoomVisibilityDialog } from './components/ZoomVisibilityDialog';
 import { HelpDialog } from './components/HelpDialog';
 import { WaypointsDialog } from './components/WaypointsDialog';
@@ -188,7 +188,7 @@ export default function App() {
       setZoomVisibility(settings);
       setZoomSettingsReady(true);
       if (migrated) {
-        setNotices((current) => [...current, 'Chart filtering now uses vertical NM: 1 character always, 2 at 30 NM, 3 at 15 NM, 4 at 5 NM or less. Previous multiplier limits were replaced.']);
+        setNotices((current) => [...current, 'Chart visibility now uses chart scale. Previous name-based or multiplier limits were replaced with scale-based defaults; the enabled setting was preserved.']);
         void saveZoomVisibility(settings).catch((e: unknown) => {
           if (!cancelled) setZoomSettingsError(`Cannot save migrated NM settings: ${e instanceof Error ? e.message : String(e)}.`);
         });
@@ -250,7 +250,9 @@ export default function App() {
 
   const handleLocalFiles = async (files: File[]) => {
     try {
-      add(await Promise.all(files.map(async (f) => loadChartFile(f.name, new Uint8Array(await f.arrayBuffer())))));
+      const charts: ChartFile[] = [];
+      for (const file of files) charts.push(await loadLocalChartFile(file));
+      add(charts);
     } catch (e) {
       setNotices([`Cannot open chart files: ${e instanceof Error ? e.message : String(e)}`]);
     }
@@ -258,8 +260,7 @@ export default function App() {
 
   const handleLayerError = (id: string, message: string) => {
     const layer = layersRef.current.find((l) => l.id === id);
-    updateLayers(layersRef.current.filter((l) => l.id !== id));
-    setNotices((n) => [...n, `Cannot show ${layer ? chartTitle(layer.chart) : 'chart'}: ${message}`]);
+    setNotices((n) => [...n, `Cannot show ${layer ? chartTitle(layer.chart) : 'chart'}: ${message} The chart was kept; reload the app to retry.`]);
   };
 
   const editWaypoint = (number: number) => {
@@ -541,6 +542,7 @@ export default function App() {
         }}
         charts={[...layers].reverse().map((layer) => ({
           id: layer.id, title: chartTitle(layer.chart), visible: layer.visible,
+          missingScale: !chartHasValidScale(layer.chart),
         }))}
         onSetChartEnabled={(id, enabled) => updateLayers(layersRef.current.map((layer) =>
           layer.id === id ? { ...layer, visible: enabled } : layer))}

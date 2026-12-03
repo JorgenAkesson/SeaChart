@@ -1,63 +1,77 @@
-import { chartDetailCode, type ChartFile } from './chartFile';
+import type { ChartFile } from './chartFile';
 
 export interface ZoomVisibilitySettings {
   enabled: boolean;
-  oneCharacterMaxNm: number | null;
-  twoCharactersMaxNm: number;
-  threeCharactersMaxNm: number;
-  fourCharactersMaxNm: number;
+  overviewScale: number;
+  coastalScale: number;
+  detailScale: number;
+  coastalMaxNm: number;
+  detailMaxNm: number;
+  harbourMaxNm: number;
 }
 
 export const DEFAULT_ZOOM_VISIBILITY: ZoomVisibilitySettings = {
   enabled: true,
-  oneCharacterMaxNm: null,
-  twoCharactersMaxNm: 30,
-  threeCharactersMaxNm: 15,
-  fourCharactersMaxNm: 5,
+  overviewScale: 1_000_000,
+  coastalScale: 200_000,
+  detailScale: 50_000,
+  coastalMaxNm: 30,
+  detailMaxNm: 15,
+  harbourMaxNm: 5,
 };
+
+function positive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
 
 export function isZoomVisibilitySettings(value: unknown): value is ZoomVisibilitySettings {
   if (!value || typeof value !== 'object') return false;
   return 'enabled' in value && typeof value.enabled === 'boolean' &&
-    'oneCharacterMaxNm' in value &&
-    (value.oneCharacterMaxNm === null || (typeof value.oneCharacterMaxNm === 'number' && Number.isFinite(value.oneCharacterMaxNm))) &&
-    'twoCharactersMaxNm' in value && typeof value.twoCharactersMaxNm === 'number' &&
-    'threeCharactersMaxNm' in value && typeof value.threeCharactersMaxNm === 'number' &&
-    'fourCharactersMaxNm' in value && typeof value.fourCharactersMaxNm === 'number' &&
-    Number.isFinite(value.twoCharactersMaxNm) &&
-    Number.isFinite(value.threeCharactersMaxNm) &&
-    Number.isFinite(value.fourCharactersMaxNm) && value.fourCharactersMaxNm > 0 &&
-    value.threeCharactersMaxNm > value.fourCharactersMaxNm &&
-    value.twoCharactersMaxNm > value.threeCharactersMaxNm &&
-    (value.oneCharacterMaxNm === null || value.oneCharacterMaxNm > value.twoCharactersMaxNm);
+    'overviewScale' in value && positive(value.overviewScale) &&
+    'coastalScale' in value && positive(value.coastalScale) &&
+    'detailScale' in value && positive(value.detailScale) &&
+    'coastalMaxNm' in value && positive(value.coastalMaxNm) &&
+    'detailMaxNm' in value && positive(value.detailMaxNm) &&
+    'harbourMaxNm' in value && positive(value.harbourMaxNm) &&
+    value.overviewScale > value.coastalScale && value.coastalScale > value.detailScale &&
+    value.coastalMaxNm > value.detailMaxNm && value.detailMaxNm > value.harbourMaxNm;
 }
 
 export function migrateLegacyZoomVisibility(saved: unknown): ZoomVisibilitySettings | undefined {
   if (!saved || typeof saved !== 'object' || !('enabled' in saved) || typeof saved.enabled !== 'boolean') return undefined;
-  const value = 'oneDigitFrom' in saved ? saved : { ...saved, oneDigitFrom: 0 };
-  const valid = 'oneDigitFrom' in value && typeof value.oneDigitFrom === 'number' &&
-    'twoDigitsFrom' in value && typeof value.twoDigitsFrom === 'number' &&
-    'threeDigitsFrom' in value && typeof value.threeDigitsFrom === 'number' &&
-    'fourDigitsFrom' in value && typeof value.fourDigitsFrom === 'number' &&
-    Number.isFinite(value.oneDigitFrom) && value.oneDigitFrom >= 0 &&
-    Number.isFinite(value.twoDigitsFrom) && value.twoDigitsFrom > value.oneDigitFrom &&
-    Number.isFinite(value.threeDigitsFrom) && value.threeDigitsFrom > value.twoDigitsFrom &&
-    Number.isFinite(value.fourDigitsFrom) && value.fourDigitsFrom > value.threeDigitsFrom;
-  return valid ? { ...DEFAULT_ZOOM_VISIBILITY, enabled: saved.enabled } : undefined;
+  const v = saved as Record<string, unknown>;
+  const validNm = (v.oneCharacterMaxNm === null || positive(v.oneCharacterMaxNm)) &&
+    positive(v.twoCharactersMaxNm) && positive(v.threeCharactersMaxNm) && positive(v.fourCharactersMaxNm) &&
+    v.twoCharactersMaxNm > v.threeCharactersMaxNm && v.threeCharactersMaxNm > v.fourCharactersMaxNm &&
+    (v.oneCharacterMaxNm === null || (positive(v.oneCharacterMaxNm) && v.oneCharacterMaxNm > v.twoCharactersMaxNm));
+  const one = v.oneDigitFrom === undefined ? 0 : v.oneDigitFrom;
+  const validMultiplier = typeof one === 'number' && Number.isFinite(one) && one >= 0 &&
+    positive(v.twoDigitsFrom) && positive(v.threeDigitsFrom) && positive(v.fourDigitsFrom) &&
+    v.twoDigitsFrom > one && v.threeDigitsFrom > v.twoDigitsFrom && v.fourDigitsFrom > v.threeDigitsFrom;
+  return validNm || validMultiplier ? { ...DEFAULT_ZOOM_VISIBILITY, enabled: saved.enabled } : undefined;
+}
+
+export function chartHasValidScale(chart: ChartFile): boolean {
+  return positive(chart.kap?.scale);
 }
 
 export function chartAllowedAtSpan(chart: ChartFile, verticalNm: number | undefined, settings: ZoomVisibilitySettings): boolean {
-  if (!settings.enabled) return true;
-  const characterCount = chartDetailCode(chart)?.length;
-  if (characterCount === 1 && settings.oneCharacterMaxNm === null) return true;
+  const scale = chart.kap?.scale;
+  if (!settings.enabled || !positive(scale)) return true;
+  if (scale >= settings.overviewScale) return true;
   if (verticalNm === undefined || !Number.isFinite(verticalNm) || verticalNm <= 0) return false;
-  // Mercator round trips can place an exact NM limit slightly above the threshold.
-  const within = (limit: number) => verticalNm <= limit + 1e-9 * Math.max(1, limit);
-  switch (characterCount) {
-    case 1: return settings.oneCharacterMaxNm !== null && within(settings.oneCharacterMaxNm);
-    case 2: return within(settings.twoCharactersMaxNm);
-    case 3: return within(settings.threeCharactersMaxNm);
-    case 4: return within(settings.fourCharactersMaxNm);
-    default: return false;
-  }
+  const limit = scale >= settings.coastalScale ? settings.coastalMaxNm :
+    scale >= settings.detailScale ? settings.detailMaxNm : settings.harbourMaxNm;
+  // Allow floating-point round trips at an exact NM boundary.
+  return verticalNm <= limit + 1e-9 * Math.max(1, limit);
+}
+
+export function visibleChartLayers<T extends { chart: ChartFile; visible: boolean }>(
+  layers: T[], verticalNm: number | undefined, settings: ZoomVisibilitySettings,
+): T[] {
+  const enabled = layers.filter((layer) => layer.visible);
+  const allowed = enabled.filter((layer) => chartAllowedAtSpan(layer.chart, verticalNm, settings));
+  if (allowed.length || !enabled.length) return allowed;
+  const largestScale = enabled.reduce((largest, layer) => Math.max(largest, layer.chart.kap?.scale ?? 0), 0);
+  return enabled.filter((layer) => layer.chart.kap?.scale === largestScale);
 }

@@ -30,6 +30,7 @@ interface SideMenuProps {
     id: string;
     title: string;
     visible: boolean;
+    missingScale?: boolean;
   }[];
   onRemoveCharts: (ids: string[]) => void;
   onSetChartEnabled: (id: string, enabled: boolean) => void;
@@ -452,7 +453,9 @@ export function SideMenu({
                       setSelected(next);
                     }}
                   />
-                  <span className="menu-chart-title">{chart.title}</span>
+                  <span className="menu-chart-title">{chart.title}
+                    {chart.missingScale && <span className="chart-scale-warning">Scale unavailable; automatic zoom filtering not applied</span>}
+                  </span>
                 </label>
                 <button
                   className="menu-item menu-chart-visibility"

@@ -133,11 +133,11 @@ export class ChartLayer {
       }
     }
 
-    this.renderer = new ChartRenderer(this.id, spec.chart.data, this.width, this.height, cache);
+    this.renderer = new ChartRenderer(this.id, spec.chart.data, this.width, this.height, cache, spec.chart.cacheId);
   }
 
-  destroy() {
-    this.renderer?.dispose();
+  destroy(removeCached = false) {
+    this.renderer?.dispose(removeCached);
     this.renderer = null;
   }
 

@@ -27,7 +27,7 @@ import {
 import { GPS_UPDATE_INTERVAL_MS, useDevicePosition } from "./useDevicePosition";
 import { useDemoPosition } from "./useDemoPosition";
 import {
-  chartAllowedAtSpan,
+  visibleChartLayers,
   type ZoomVisibilitySettings,
 } from "../chart/zoomVisibility";
 import type { Waypoint, WaypointPosition } from "../chart/waypoints";
@@ -184,6 +184,7 @@ export function ChartView({
   const [zoom, setZoom] = useState<ZoomState>({ factor: 1, min: 0.5, max: 1 });
   const [scaleBar, setScaleBar] = useState<NauticalScaleBar>();
   const [waypointError, setWaypointError] = useState<string>();
+  const [cacheError, setCacheError] = useState<string>();
   const [chartMenu, setChartMenu] = useState<{
     point: WaypointPosition;
     x: number;
@@ -191,15 +192,16 @@ export function ChartView({
   }>();
   const [distanceTarget, setDistanceTarget] = useState<WaypointPosition>();
   const effectiveLayers = useMemo(
-    () =>
-      layers.map((layer) => ({
+    () => {
+      const visible = new Set(visibleChartLayers(layers, zoom.verticalNm, zoomVisibility));
+      return layers.map((layer) => ({
         ...layer,
-        visible:
-          layer.visible &&
-          chartAllowedAtSpan(layer.chart, zoom.verticalNm, zoomVisibility),
-      })),
+        visible: visible.has(layer),
+      }));
+    },
     [layers, zoom.verticalNm, zoomVisibility],
   );
+  const visibleCharts = effectiveLayers.filter((layer) => layer.visible);
   const chartError = positionChartError(effectiveLayers);
   const {
     position: devicePosition,
@@ -360,6 +362,7 @@ export function ChartView({
     viewport.onRotationChange = setRotated;
     viewport.onDisableHeadsUp = () => disableHeadsUpRef.current();
     viewport.onLayerError = (id, message) => errorRef.current(id, message);
+    viewport.onCacheError = setCacheError;
     viewport.onWaypointTap = (number) => {
       setChartMenu(undefined);
       setDistanceTarget(undefined);
@@ -512,6 +515,11 @@ export function ChartView({
   return (
     <div className="chart-view" ref={containerRef}>
       <canvas ref={canvasRef} className="chart-canvas" />
+      {cacheError && (
+        <div className="toast" role="alert" onClick={() => setCacheError(undefined)}>
+          {cacheError}
+        </div>
+      )}
       {waypointError && (
         <div
           className="toast"
@@ -594,7 +602,7 @@ export function ChartView({
       {layers.length > 0 && (
         <>
           {showZoomPanel && (
-            <label className="chart-zoom">
+            <div className="chart-zoom">
               <span>Zoom {zoom.factor.toFixed(2)}×</span>
               <input
                 type="range"
@@ -651,7 +659,19 @@ export function ChartView({
                   )}
                 </span>
               )}
-            </label>
+              <div className="chart-debug-charts">
+                <span>Visible charts ({visibleCharts.length})</span>
+                <ul aria-label="Visible charts">
+                  {visibleCharts.map((layer) => (
+                    <li key={layer.id}>
+                      {chartTitle(layer.chart)}
+                      {chartTitle(layer.chart) !== layer.chart.fileName &&
+                        ` (${layer.chart.fileName})`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
           )}
           {geo && <div className="crosshair" />}
           <div className="chart-bottom-status">
@@ -823,11 +843,8 @@ export function ChartView({
             {[...layers].reverse().map((layer, i) => {
               const ready = decoded[layer.id] !== undefined;
               const scale = layer.chart.kap?.scale;
-              const hiddenByZoom = !chartAllowedAtSpan(
-                layer.chart,
-                zoom.verticalNm,
-                zoomVisibility,
-              );
+              const hiddenByZoom = layer.visible &&
+                !effectiveLayers.find((effective) => effective.id === layer.id)?.visible;
               return (
                 <li
                   key={layer.id}

@@ -1,4 +1,5 @@
 import type { DecodeRequest, DecodeResponse } from './kap/kapWorker';
+import { readCachedTile, removeCachedChart, saveCachedTile } from './chartTileStorage';
 
 export const CHART_TILE_SIZE = 512;
 export const CHART_TILE_CACHE_BYTES = 32 * 1024 * 1024;
@@ -6,7 +7,7 @@ export const CHART_TILE_CACHE_BYTES = 32 * 1024 * 1024;
 interface TileRequest {
   key: string;
   chartId: string;
-  data: Uint8Array;
+  data: Blob | Uint8Array;
   level: number;
   tx: number;
   ty: number;
@@ -14,6 +15,8 @@ interface TileRequest {
   height: number;
   priority: number;
   overview: boolean;
+  cacheKey?: string;
+  cacheId?: string;
 }
 
 /** One cache and one decoder for the entire map, not one per open chart. */
@@ -33,6 +36,11 @@ export class ChartTileCache {
   private readonly onError: (id: string, message: string) => void;
   private readonly onLoading: (count: number) => void;
   private readonly limit: number;
+  private readonly onCacheError: (message: string) => void;
+  private cacheFailed = false;
+  private pendingWrites = 0;
+  private readonly chartWrites = new Map<string, Set<Promise<void>>>();
+  private disposed = false;
 
   constructor(
     onChange: () => void,
@@ -40,24 +48,28 @@ export class ChartTileCache {
     onError: (id: string, message: string) => void,
     onLoading: (count: number) => void,
     limit = CHART_TILE_CACHE_BYTES,
+    onCacheError: (message: string) => void = (message) => console.warn(message),
   ) {
     this.onChange = onChange;
     this.onReady = onReady;
     this.onError = onError;
     this.onLoading = onLoading;
     this.limit = limit;
+    this.onCacheError = onCacheError;
   }
 
   beginFrame() {
     this.requests.clear();
   }
 
-  get(chartId: string, data: Uint8Array, width: number, height: number, level: number, tx: number, ty: number, priority: number, overview = false) {
+  get(chartId: string, data: Blob | Uint8Array, width: number, height: number, level: number, tx: number, ty: number, priority: number, overview = false, cacheId?: string) {
     if (this.failed.has(chartId)) return undefined;
     const key = `${chartId}/${level}/${tx}/${ty}`;
     const previous = this.requests.get(key);
     const request = {
       key, chartId, data, level, tx, ty, priority, overview,
+      cacheId,
+      cacheKey: cacheId ? `v1:${cacheId}:${level}:${tx}:${ty}` : undefined,
       width: Math.min(CHART_TILE_SIZE, Math.ceil(width / 2 ** level) - tx * CHART_TILE_SIZE),
       height: Math.min(CHART_TILE_SIZE, Math.ceil(height / 2 ** level) - ty * CHART_TILE_SIZE),
     };
@@ -90,7 +102,7 @@ export class ChartTileCache {
     this.next();
   }
 
-  removeChart(id: string) {
+  removeChart(id: string, cacheId?: string) {
     this.failed.delete(id);
     for (const [key, request] of this.requests) if (request.chartId === id) this.requests.delete(key);
     this.queue = this.queue.filter((request) => request.chartId !== id);
@@ -101,9 +113,15 @@ export class ChartTileCache {
     }
     this.updateLoading();
     this.next();
+    if (cacheId && !this.cacheFailed) {
+      const writes = [...(this.chartWrites.get(cacheId) ?? [])];
+      void Promise.all(writes).then(() => removeCachedChart(cacheId))
+        .catch((e: unknown) => this.reportCacheError(e));
+    }
   }
 
   dispose() {
+    this.disposed = true;
     this.queue = [];
     this.stopWorker();
     for (const [key, tile] of this.tiles) this.release(key, tile);
@@ -146,24 +164,51 @@ export class ChartTileCache {
       return;
     }
     this.active = request;
+    if (request.cacheKey && !this.cacheFailed) {
+      void readCachedTile(request.cacheKey).then((tile) => {
+        if (this.active !== request) return;
+        if (tile && (tile.width !== request.width || tile.height !== request.height)) {
+          throw new Error('Stored chart tile has incorrect dimensions.');
+        }
+        if (tile) this.finish({ ok: true, tile, decodeMs: 0 }, true);
+        else this.decode(request);
+      }).catch((e: unknown) => {
+        this.reportCacheError(e);
+        if (this.active === request) this.decode(request);
+      });
+    } else {
+      this.decode(request);
+    }
+  }
+
+  private reportCacheError(error: unknown) {
+    if (this.disposed || this.cacheFailed) return;
+    this.cacheFailed = true;
+    this.onCacheError(`Cannot use chart tile cache: ${error instanceof Error ? error.message : String(error)}. Charts will still be decoded.`);
+  }
+
+  private decode(request: TileRequest) {
     try {
       if (!this.worker) {
         this.worker = new Worker(new URL('./kap/kapWorker.ts', import.meta.url), { type: 'module' });
         this.worker.onmessage = (event: MessageEvent<DecodeResponse>) => this.finish(event.data);
-        this.worker.onerror = (event) => this.finish({ ok: false, error: event.message || 'Chart tile decoder crashed.' });
+        this.worker.onerror = (event) => {
+          console.error('Chart tile worker error:', event);
+          this.finish({ ok: false, error: event.message || 'Chart tile decoder failed without details; check the browser console.' });
+        };
       }
       const message: DecodeRequest = { chartId: request.chartId, level: request.level, tx: request.tx, ty: request.ty };
       if (this.workerChartId !== request.chartId) {
-        message.data = request.data.slice().buffer;
+        message.data = request.data instanceof Blob ? request.data : request.data.slice().buffer;
         this.workerChartId = request.chartId;
       }
-      this.worker.postMessage(message, message.data ? [message.data] : []);
+      this.worker.postMessage(message, message.data instanceof ArrayBuffer ? [message.data] : []);
     } catch (e) {
       this.finish({ ok: false, error: e instanceof Error ? e.message : String(e) });
     }
   }
 
-  private finish(response: DecodeResponse) {
+  private finish(response: DecodeResponse, cached = false) {
     const request = this.active;
     if (!request) return;
     this.active = undefined;
@@ -192,6 +237,20 @@ export class ChartTileCache {
         context.putImageData(new ImageData(tile.rgba, tile.width, tile.height), 0, 0);
         this.tiles.set(request.key, { canvas, bytes });
         this.bytes += bytes;
+        if (!cached && request.cacheKey && request.cacheId && !this.cacheFailed && this.pendingWrites < 2) {
+          this.pendingWrites++;
+          const cacheId = request.cacheId;
+          const writes = this.chartWrites.get(cacheId) ?? new Set<Promise<void>>();
+          this.chartWrites.set(cacheId, writes);
+          const write = saveCachedTile(request.cacheKey, tile)
+            .catch((e: unknown) => this.reportCacheError(e))
+            .finally(() => {
+              this.pendingWrites--;
+              writes.delete(write);
+              if (!writes.size) this.chartWrites.delete(cacheId);
+            });
+          writes.add(write);
+        }
         this.onReady(request.chartId, response.decodeMs);
       } catch (e) {
         this.failed.add(request.chartId);

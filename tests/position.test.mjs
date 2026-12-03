@@ -25,6 +25,7 @@ let tracks;
 let RouteEditor;
 let TrackSettings;
 let HelpDialog;
+let ZoomVisibilityDialog;
 let WaypointsDialog;
 let positionFromFix;
 
@@ -47,6 +48,7 @@ before(async () => {
   ({ RouteEditor } = await server.ssrLoadModule('/src/components/RouteEditor.tsx'));
   ({ TrackSettings } = await server.ssrLoadModule('/src/components/TrackSettings.tsx'));
   ({ HelpDialog } = await server.ssrLoadModule('/src/components/HelpDialog.tsx'));
+  ({ ZoomVisibilityDialog } = await server.ssrLoadModule('/src/components/ZoomVisibilityDialog.tsx'));
   ({ WaypointsDialog } = await server.ssrLoadModule('/src/components/WaypointsDialog.tsx'));
   ({ positionFromFix } = await server.ssrLoadModule('/src/components/useDevicePosition.ts'));
 });
@@ -84,6 +86,11 @@ function catalogChart(prefix, fileName = 'panel.kap', name = 'Varberg', number =
     `CHT/NA=${prefix} ${name},NU=${number}\nK01/NA=Panel,FN=${fileName}\n`,
   ));
   return chartFiles.matchCatalogs([catalog, panel], []).charts[0];
+}
+
+function scaledChart(scale, fileName = 'panel.kap') {
+  const chart = catalogChart('Unrelated', fileName);
+  return { ...chart, kap: { ...chart.kap, scale } };
 }
 
 function layer(datum, visible = true, refs = [
@@ -498,6 +505,41 @@ test('zoom debug setting hides the panel without hiding other chart controls', (
     assert.match(tracking, /aria-label="Center on my position"/);
   } finally {
     globalThis.document = previous;
+  }
+});
+
+test('debug panel lists only enabled charts visible at the current zoom', () => {
+  const previous = globalThis.document;
+  try {
+    globalThis.document = { hidden: false };
+    const props = {
+      layers: [
+        { id: '1', visible: true, chart: scaledChart(1_600_000, 'overview.kap') },
+        { id: '2', visible: true, chart: scaledChart(50_000, 'detail.kap') },
+        { id: '3', visible: false, chart: scaledChart(10_000, 'harbour.kap') },
+      ],
+      zoomVisibility: zoomVisibility.DEFAULT_ZOOM_VISIBILITY,
+      positionMode: 'off', waypoints: [],
+    };
+    const shown = renderToStaticMarkup(createElement(ChartView, { ...props, showZoomPanel: true }));
+    const hidden = renderToStaticMarkup(createElement(ChartView, { ...props, showZoomPanel: false }));
+    assert.match(shown, /Visible charts \(1\)/);
+    assert.match(shown, /overview\.kap\)/);
+    assert.doesNotMatch(shown, /detail\.kap|harbour\.kap/);
+    assert.doesNotMatch(hidden, /aria-label="Visible charts"/);
+    const unfiltered = renderToStaticMarkup(createElement(ChartView, {
+      ...props, zoomVisibility: { ...props.zoomVisibility, enabled: false }, showZoomPanel: true,
+    }));
+    assert.match(unfiltered, /Visible charts \(2\)/);
+    assert.match(unfiltered, /detail\.kap\)/);
+    assert.doesNotMatch(unfiltered, /harbour\.kap/);
+    const disabled = renderToStaticMarkup(createElement(ChartView, {
+      ...props, layers: props.layers.map((item) => ({ ...item, visible: false })), showZoomPanel: true,
+    }));
+    assert.match(disabled, /Visible charts \(0\)/);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
   }
 });
 
@@ -1413,10 +1455,9 @@ test('course line renders 5, 15, 30 and 60 minute NM labels at correct distances
   }
 });
 
-test('visibility counts the CHT/NA prefix and includes exact maximum vertical NM limits', () => {
+test('visibility uses chart scale bands and includes exact scale and NM boundaries', () => {
   const { chartAllowedAtSpan: allowed, DEFAULT_ZOOM_VISIBILITY: settings } = zoomVisibility;
-  const charts = ['1', '12', '123', '1234'].map((number) => catalogChart(number));
-  const letterCharts = ['A', 'A1', 'AB1', 'SE12'].map((number) => catalogChart(number));
+  const charts = [1_000_000, 200_000, 50_000, 10_000].map(scale => scaledChart(scale));
   for (const [nm, expected] of [
     [100, [true, false, false, false]],
     [30.0001, [true, false, false, false]],
@@ -1428,77 +1469,65 @@ test('visibility counts the CHT/NA prefix and includes exact maximum vertical NM
     [1, [true, true, true, true]],
   ]) {
     assert.deepEqual(charts.map((chart) => allowed(chart, nm, settings)), expected);
-    assert.deepEqual(letterCharts.map((chart) => allowed(chart, nm, settings)), expected);
   }
-  assert.equal(allowed(catalogChart('0012', '1_panel.KAP'), 14, settings), false);
-  assert.equal(allowed(catalogChart('12345'), 1, settings), false);
-  assert.equal(allowed({ fileName: '1234.kap' }, 1, settings), false);
-  assert.equal(allowed(catalogChart('1234'), 100, { ...settings, enabled: false }), true);
-  assert.equal(allowed(charts[1], 20, { ...settings, twoCharactersMaxNm: 20 }), true);
+  assert.equal(allowed(scaledChart(999_999), 31, settings), false);
+  assert.equal(allowed(scaledChart(199_999), 16, settings), false);
+  assert.equal(allowed(scaledChart(49_999), 6, settings), false);
+  assert.equal(allowed(charts[3], 100, { ...settings, enabled: false }), true);
+  assert.equal(allowed(charts[1], 20, { ...settings, coastalMaxNm: 20 }), true);
+  assert.equal(allowed(scaledChart(150_000), 20, { ...settings, coastalScale: 100_000 }), true);
   assert.equal(allowed(charts[1], 30 + Number.EPSILON * 32, settings), true);
   assert.equal(allowed(charts[1], 30 + 1e-6, settings), false);
-  assert.equal(allowed(charts[0], 50.0001, { ...settings, oneCharacterMaxNm: 50 }), false);
-  assert.equal(allowed(charts[0], 50, { ...settings, oneCharacterMaxNm: 50 }), true);
-  assert.equal(allowed(charts[0], 100, { ...settings, oneCharacterMaxNm: 50, enabled: false }), true);
   assert.equal(allowed(charts[0], undefined, settings), true);
   for (const nm of [undefined, NaN, Infinity, 0, -1]) {
     assert.equal(allowed(charts[1], nm, settings), false);
   }
-  assert.equal(allowed(catalogChart('12A'), 20, settings), false);
-  assert.equal(allowed(catalogChart('12A'), 10, settings), true);
-  assert.equal(allowed(catalogChart(' SE12 '), 5.0001, settings), false);
-  assert.equal(allowed(catalogChart(' SE12 '), 5, settings), true);
-  const conflictingNumber = catalogChart('SE12', '1.kap', 'Varberg Harbour', '1');
-  assert.equal(chartFiles.chartDetailCode(conflictingNumber), 'SE12');
-  assert.equal(allowed(conflictingNumber, 5.0001, settings), false);
-  assert.equal(allowed(conflictingNumber, 5, settings), true);
-  const embedded = chartFiles.loadChartFile('unnumbered.kap', new Uint8Array([
-    ...new TextEncoder().encode('BSB/NA=Panel,RA=2,2\nCHT/NA=A12 Varberg Harbour,NU=1\n'),
+  const embedded = chartFiles.loadChartFile('L8-104-48-24-48_8.kap', new Uint8Array([
+    ...new TextEncoder().encode('BSB/NA=L8-104-48-24-48\n    NU=UNKNOWN,RA=12288,6144,DU=72\nKNP/SC=1470749,GD=WGS 84,PR=MERCATOR,PP=0.00\n'),
     26, 0, 1,
   ]));
-  assert.equal(allowed(embedded, 15.0001, settings), false);
-  assert.equal(allowed(embedded, 15, settings), true);
+  assert.equal(embedded.kap.scale, 1470749);
+  assert.equal(allowed(embedded, 1000, settings), true);
 });
 
-test('charts with missing or unsupported-length CHT/NA prefixes stay hidden at every zoom while rules are enabled', () => {
+test('missing or invalid scale is allowed at every zoom and flagged in the chart menu', () => {
   const { chartAllowedAtSpan: allowed, DEFAULT_ZOOM_VISIBILITY: settings } = zoomVisibility;
   const charts = [
     { fileName: '1.kap' },
-    { fileName: 'unnumbered.kap' },
-    catalogChart(''),
-    catalogChart('   '),
-    catalogChart('ABCDE'),
-    catalogChart('12345'),
-    catalogChart('', '1.kap', 'Varberg', '1'),
-    catalogChart('SE12', 'panel.kap', ''),
+    ...[undefined, 0, -1, NaN, Infinity].map(scale => scaledChart(scale)),
   ];
   for (const chart of charts) {
-    for (const factor of [0, 1, 5, 10, 15, 100]) {
-      assert.equal(allowed(chart, factor, settings), false);
+    assert.equal(zoomVisibility.chartHasValidScale(chart), false);
+    for (const nm of [undefined, 0, 1, 5, 10, 15, 100]) {
+      assert.equal(allowed(chart, nm, settings), true);
     }
     assert.equal(allowed(chart, 1, { ...settings, enabled: false }), true);
   }
+  const markup = renderToStaticMarkup(createElement(SideMenu, {
+    open: true, charts: [{ id: '1', title: 'Unknown scale', visible: false, missingScale: true }],
+    routes: [], waypoints: [],
+  }));
+  assert.match(markup, /Scale unavailable/);
+  assert.match(markup, /aria-checked="false"/);
 });
 
 test('zoom visibility rejects invalid settings and preserves manual visibility and zoom bounds', () => {
   const { isZoomVisibilitySettings: valid, DEFAULT_ZOOM_VISIBILITY: settings } = zoomVisibility;
   assert.equal(valid(settings), true);
-  assert.equal(valid({ ...settings, oneCharacterMaxNm: -1 }), false);
-  assert.equal(valid({ ...settings, oneCharacterMaxNm: NaN }), false);
-  assert.equal(valid({ ...settings, oneCharacterMaxNm: 30 }), false);
-  assert.equal(valid({ ...settings, oneCharacterMaxNm: 50 }), true);
-  assert.equal(valid({ ...settings, twoCharactersMaxNm: 0 }), false);
-  assert.equal(valid({ ...settings, twoCharactersMaxNm: NaN }), false);
-  assert.equal(valid({ ...settings, threeCharactersMaxNm: 30 }), false);
-  assert.equal(valid({ ...settings, fourCharactersMaxNm: Infinity }), false);
-  assert.equal(valid({ ...settings, fourCharactersMaxNm: 0 }), false);
+  for (const key of ['overviewScale', 'coastalScale', 'detailScale', 'coastalMaxNm', 'detailMaxNm', 'harbourMaxNm']) {
+    for (const value of [0, -1, NaN, Infinity, '10']) assert.equal(valid({ ...settings, [key]: value }), false);
+  }
+  assert.equal(valid({ ...settings, coastalScale: settings.overviewScale }), false);
+  assert.equal(valid({ ...settings, detailScale: settings.coastalScale }), false);
+  assert.equal(valid({ ...settings, detailMaxNm: settings.coastalMaxNm }), false);
+  assert.equal(valid({ ...settings, harbourMaxNm: settings.detailMaxNm }), false);
   assert.equal(valid({ ...settings, enabled: 'yes' }), false);
   const viewport = makeViewport();
   viewport.size = { w: 200, h: 200 };
   viewport.view = { scale: 100, ox: 0, oy: 0 };
   viewport.requestDraw = () => {};
   viewport.layers = ['1.kap', '12.kap', '123.kap', '1234.kap'].map((fileName, index) => ({
-    visible: true, geo: true, density: 1000, chart: catalogChart(['A', 'A1', 'AB1', 'SE12'][index], fileName), bounds: { x0: 0, x1: 2, y0: 0, y1: 2 },
+    visible: true, geo: true, density: 1000, chart: scaledChart([1_600_000, 250_000, 50_000, 10_000][index], fileName), bounds: { x0: 0, x1: 2, y0: 0, y1: 2 },
   }));
   const limits = viewport.scaleLimits();
   const fitScale = viewport.fitScale;
@@ -1513,12 +1542,36 @@ test('zoom visibility rejects invalid settings and preserves manual visibility a
   assert.equal(viewport.layers[1].visible, false);
 });
 
-test('adding a BSB catalog to a loaded panel updates renderer filtering without replacing the layer', () => {
+test('filtering falls back to the least-detailed enabled charts when none qualify', () => {
+  const viewport = makeViewport();
+  viewport.size = { w: 200, h: 200 };
+  viewport.layers = [250_000, 250_000, 50_000, 1_600_000].map((scale, index) => ({
+    id: String(index), geo: true, visible: index !== 3, chart: scaledChart(scale),
+  }));
+  setVerticalSpan(viewport, 100);
+  const selected = () => viewport.visibleLayers.map((layer) => layer.id);
+  assert.deepEqual(selected(), ['0', '1']);
+  viewport.layers[0].visible = false;
+  assert.deepEqual(selected(), ['1']);
+  setVerticalSpan(viewport, 10);
+  assert.deepEqual(selected(), ['1', '2']);
+  viewport.layers[1].visible = false;
+  viewport.layers[2].visible = false;
+  assert.deepEqual(selected(), []);
+
+  viewport.layers = [{ id: 'single', geo: true, visible: true, chart: scaledChart(10_000) }];
+  setVerticalSpan(viewport, 100);
+  assert.deepEqual(selected(), ['single']);
+  viewport.view = null;
+  assert.deepEqual(selected(), ['single']);
+});
+
+test('adding a BSB catalog does not change scale-based filtering or replace the layer', () => {
   const viewport = makeViewport();
   viewport.size = { w: 200, h: 200 };
   viewport.view = { scale: 100, ox: 0, oy: 0 };
   viewport.requestDraw = () => {};
-  const chart = catalogChart('1234', 'panel.kap');
+  const chart = scaledChart(10_000);
   const oldChart = { ...chart, catalog: undefined };
   const existing = {
     id: 'panel', chart: oldChart, visible: true, geo: true, density: 1000,
@@ -1526,14 +1579,14 @@ test('adding a BSB catalog to a loaded panel updates renderer filtering without 
     setVisible(visible) { this.visible = visible; },
   };
   viewport.layers = [existing];
-  assert.equal(viewport.visibleLayers.length, 0);
+  assert.equal(viewport.visibleLayers.length, 1);
   setVerticalSpan(viewport, 5);
-  assert.equal(viewport.visibleLayers.length, 0);
+  assert.equal(viewport.visibleLayers.length, 1);
   viewport.setLayers([{ id: 'panel', chart, visible: true }]);
   assert.equal(viewport.layers[0], existing);
   assert.equal(viewport.visibleLayers.length, 1);
   setVerticalSpan(viewport, 100);
-  assert.equal(viewport.visibleLayers.length, 0);
+  assert.equal(viewport.visibleLayers.length, 1);
 });
 
 test('vertical NM span measures top-to-bottom meridian distance, not a local scale approximation', () => {
@@ -1550,8 +1603,8 @@ test('filtering follows screen height and latitude even when the zoom multiplier
   const viewport = makeViewport();
   viewport.size = { w: 200, h: 200 };
   viewport.view = { scale: 500, ox: 100, oy: 100 };
-  viewport.layers = ['A', 'A1'].map((code) => ({
-    geo: true, visible: true, density: 1000, chart: catalogChart(code),
+  viewport.layers = [1_600_000, 250_000].map((scale) => ({
+    geo: true, visible: true, density: 1000, chart: scaledChart(scale),
     bounds: { x0: -180, x1: 180, y0: -180, y1: 180 },
   }));
   const factor = viewport.view.scale / viewport.fitScale;
@@ -1568,7 +1621,7 @@ test('filtering follows screen height and latitude even when the zoom multiplier
   assert.equal(viewport.visibleLayers.length, 2);
 });
 
-test('legacy multiplier settings migrate to NM defaults while preserving the visibility switch', () => {
+test('legacy name and multiplier settings migrate to scale defaults preserving the visibility switch', () => {
   const { migrateLegacyZoomVisibility: migrate, DEFAULT_ZOOM_VISIBILITY: defaults } = zoomVisibility;
   const legacy = { enabled: false, oneDigitFrom: 0, twoDigitsFrom: 5, threeDigitsFrom: 10, fourDigitsFrom: 15 };
   assert.deepEqual(migrate(legacy), { ...defaults, enabled: false });
@@ -1576,7 +1629,28 @@ test('legacy multiplier settings migrate to NM defaults while preserving the vis
   assert.deepEqual(migrate(older), { ...defaults, enabled: false });
   assert.equal(migrate({ ...legacy, twoDigitsFrom: 0 }), undefined);
   assert.equal(migrate({ ...legacy, enabled: 'false' }), undefined);
+  const names = { enabled: true, oneCharacterMaxNm: null, twoCharactersMaxNm: 30, threeCharactersMaxNm: 15, fourCharactersMaxNm: 5 };
+  assert.deepEqual(migrate(names), defaults);
+  assert.deepEqual(migrate({ ...names, enabled: false }), { ...defaults, enabled: false });
+  assert.equal(migrate({ ...names, threeCharactersMaxNm: 31 }), undefined);
   assert.equal(migrate(defaults), undefined);
+});
+
+test('scale settings dialog rejects unordered thresholds and NM limits', () => {
+  const defaults = zoomVisibility.DEFAULT_ZOOM_VISIBILITY;
+  const render = settings => renderToStaticMarkup(createElement(ZoomVisibilityDialog, {
+    settings, onCancel() {}, async onSave() {},
+  }));
+  assert.doesNotMatch(render(defaults), /disabled="">Save/);
+  for (const settings of [
+    { ...defaults, coastalScale: defaults.overviewScale },
+    { ...defaults, detailMaxNm: defaults.coastalMaxNm },
+    { ...defaults, harbourMaxNm: 0 },
+  ]) {
+    const markup = render(settings);
+    assert.match(markup, /role="alert"/);
+    assert.match(markup, /disabled="">Save/);
+  }
 });
 
 test('waypoint numbers stay fixed through editing, deletion, and deleting every point', () => {

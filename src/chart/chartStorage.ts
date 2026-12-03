@@ -117,10 +117,20 @@ export async function loadSavedLayers(): Promise<LayerSpec[]> {
             typeof layer?.id === 'string' &&
             typeof layer.visible === 'boolean' &&
             layer.chart?.format === 'kap' &&
-            layer.chart.data instanceof Uint8Array &&
+            (layer.chart.data instanceof Blob || layer.chart.data instanceof Uint8Array) &&
+            (layer.chart.cacheId === undefined || (typeof layer.chart.cacheId === 'string' && layer.chart.cacheId.length > 0)) &&
             layer.chart.kap?.palette instanceof Map,
           )
-        ) resolve(value as LayerSpec[]);
+        ) {
+          const layers = value as LayerSpec[];
+          for (const layer of layers) {
+            layer.chart.cacheId ??= crypto.randomUUID();
+            if (layer.chart.data instanceof Uint8Array) {
+              layer.chart.data = new Blob([new Uint8Array(layer.chart.data)]);
+            }
+          }
+          resolve(layers);
+        }
         else reject(new Error('Saved chart data is invalid.'));
       };
       transaction.onabort = () => reject(transaction.error ?? new Error('Cannot read saved charts.'));
@@ -160,7 +170,7 @@ export async function loadZoomVisibility(): Promise<{ settings: ZoomVisibilitySe
 }
 
 export async function saveZoomVisibility(settings: ZoomVisibilitySettings): Promise<void> {
-  if (!isZoomVisibilitySettings(settings)) throw new Error('NM limits must be positive and strictly decrease with prefix length; 1-character charts may be always allowed.');
+  if (!isZoomVisibilitySettings(settings)) throw new Error('Scale thresholds and NM limits must be positive and strictly decreasing.');
   await saveSessionValue(zoomSettingsKey, settings);
 }
 

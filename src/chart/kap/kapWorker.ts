@@ -1,8 +1,8 @@
-import { decodeKapTile, openKapRows, type KapRowReader, type KapTile } from './kapDecoder';
+import { decodeKapTile, normalizeKapBytes, openKapRows, type KapRowReader, type KapTile } from './kapDecoder';
 
 export interface DecodeRequest {
   chartId: string;
-  data?: ArrayBuffer;
+  data?: ArrayBuffer | Blob;
   level: number;
   tx: number;
   ty: number;
@@ -15,12 +15,13 @@ export type DecodeResponse =
 let chartId: string | undefined;
 let reader: KapRowReader | undefined;
 
-self.onmessage = (event: MessageEvent<DecodeRequest>) => {
+self.onmessage = async (event: MessageEvent<DecodeRequest>) => {
   try {
     const start = performance.now();
     const request = event.data;
     if (request.data) {
-      reader = openKapRows(new Uint8Array(request.data));
+      const data = request.data instanceof Blob ? await request.data.arrayBuffer() : request.data;
+      reader = openKapRows(normalizeKapBytes(new Uint8Array(data)));
       chartId = request.chartId;
     }
     if (!reader || chartId !== request.chartId) throw new Error('Chart source is unavailable for decoding.');

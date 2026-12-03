@@ -533,6 +533,19 @@ button {
   font-size: 12px;
 }
 
+.chart-debug-charts {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.chart-debug-charts ul {
+  max-height: min(20vh, 160px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+
 .chart-nm-scale {
   display: grid;
   gap: 3px;
@@ -891,6 +904,11 @@ button {
 .menu-chart-title {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.chart-scale-warning {
+  display: block;
+  font-size: 12px;
 }
 
 .menu-item:active {

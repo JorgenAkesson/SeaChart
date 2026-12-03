@@ -1,17 +1,24 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 
 let server;
 let decoder;
 let ChartTileCache;
 let ChartLayer;
+let chartFiles;
+let chartStorage;
+let tileStorage;
 
 before(async () => {
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
   decoder = await server.ssrLoadModule('/src/chart/kap/kapDecoder.ts');
   ({ ChartTileCache } = await server.ssrLoadModule('/src/chart/ChartTileCache.ts'));
   ({ ChartLayer } = await server.ssrLoadModule('/src/chart/ChartLayer.ts'));
+  chartFiles = await server.ssrLoadModule('/src/chart/chartFile.ts');
+  chartStorage = await server.ssrLoadModule('/src/chart/chartStorage.ts');
+  tileStorage = await server.ssrLoadModule('/src/chart/chartTileStorage.ts');
 });
 
 after(async () => { await server?.close(); });
@@ -41,6 +48,168 @@ function chartBytes(rows, indexed) {
   }
   return new Uint8Array(bytes);
 }
+
+test('importing many charts reads headers without reading entire chart files', async () => {
+  const header = chartBytes([[1]], false);
+  const body = new Blob([new Uint8Array(2 * 1024 * 1024)]);
+  let bytesRead = 0;
+  const files = Array.from({ length: 500 }, (_, i) => {
+    const blob = new Blob([header, body]);
+    const slice = blob.slice.bind(blob);
+    return Object.assign(blob, {
+      name: `${i}.kap`,
+      slice(start, end) {
+        const part = slice(start, end);
+        bytesRead += part.size;
+        return part;
+      },
+      arrayBuffer() { throw new Error('The entire chart must not be read during import'); },
+    });
+  });
+  for (const file of files) {
+    const chart = await chartFiles.loadLocalChartFile(file);
+    assert.equal(chart.format, 'kap');
+    assert.equal(chart.data, file);
+    assert.equal(chart.kap.width, 1);
+  }
+  assert.equal(bytesRead, 500 * 4096);
+});
+
+test('file-backed imports handle longer and obfuscated headers and BSB catalogs', async () => {
+  const bytes = chartBytes([[1]], false);
+  const firstLineEnd = bytes.indexOf(10) + 1;
+  const longBytes = new Uint8Array([
+    ...bytes.subarray(0, firstLineEnd), ...new TextEncoder().encode(`!${'x'.repeat(5000)}\n`),
+    ...bytes.subarray(firstLineEnd),
+  ]);
+  const no1 = Uint8Array.from(longBytes, value => (value + 9) & 255);
+  const file = (name, data) => Object.assign(new Blob([data]), { name });
+  const plain = await chartFiles.loadLocalChartFile(file('plain.kap', longBytes));
+  assert.equal(plain.kap.width, 1);
+  const encoded = await chartFiles.loadLocalChartFile(file('encoded.kap', no1));
+  assert.equal(encoded.kap.width, 1);
+  const catalog = await chartFiles.loadLocalChartFile(file('catalog.bsb', new TextEncoder().encode(
+    'CHT/NA=Test,NU=1\nK01/NA=Panel,FN=plain.kap\n',
+  )));
+  assert.equal(catalog.bsb.panels[0].fileName, 'plain.kap');
+  assert.equal(chartFiles.matchCatalogs([catalog, plain], []).charts[0].catalog.chart.name, 'Test');
+});
+
+test('worker reads file-backed charts only on request, including obfuscated KAPs', async () => {
+  const original = globalThis.self;
+  const messages = [];
+  globalThis.self = { postMessage(message) { messages.push(message); } };
+  try {
+    await server.ssrLoadModule('/src/chart/kap/kapWorker.ts');
+    const bytes = chartBytes([[1]], false);
+    for (const [id, source] of [
+      ['plain', bytes],
+      ['encoded', Uint8Array.from(bytes, value => (value + 9) & 255)],
+    ]) {
+      await globalThis.self.onmessage({ data: {
+        chartId: id, data: new Blob([source]), level: 0, tx: 0, ty: 0,
+      } });
+      assert.equal(messages.at(-1).ok, true);
+      assert.deepEqual([...messages.at(-1).tile.rgba], [255, 0, 0, 255]);
+    }
+    await globalThis.self.onmessage({ data: {
+      chartId: 'invalid', data: new Blob([new Uint8Array([0])]), level: 0, tx: 0, ty: 0,
+    } });
+    assert.equal(messages.at(-1).ok, false);
+    assert.match(messages.at(-1).error, /no end-of-header marker/);
+  } finally {
+    if (original === undefined) delete globalThis.self;
+    else globalThis.self = original;
+  }
+});
+
+test('legacy saved chart bytes restore as blobs without changing saved metadata', async () => {
+  const original = globalThis.indexedDB;
+  const data = chartBytes([[1]], false);
+  let saved = [{ id: 'legacy', visible: false, chart: chartFiles.loadChartFile('legacy.kap', data) }];
+  const db = {
+    close() {},
+    transaction() {
+      const tx = {
+        objectStore() {
+          return {
+            get() {
+              const request = { result: structuredClone(saved) };
+              queueMicrotask(() => tx.oncomplete());
+              return request;
+            },
+            put(value) {
+              saved = structuredClone(value);
+              queueMicrotask(() => tx.oncomplete());
+            },
+          };
+        },
+      };
+      return tx;
+    },
+  };
+  globalThis.indexedDB = {
+    open() {
+      const request = { result: db };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  };
+  try {
+    const restored = await chartStorage.loadSavedLayers();
+    assert.equal(restored[0].id, 'legacy');
+    assert.equal(restored[0].visible, false);
+    assert.ok(restored[0].chart.data instanceof Blob);
+    assert.deepEqual(new Uint8Array(await restored[0].chart.data.arrayBuffer()), data);
+    assert.ok(saved[0].chart.data instanceof Uint8Array);
+    await chartStorage.saveLayers(restored);
+    const reopened = await chartStorage.loadSavedLayers();
+    assert.equal(reopened[0].chart.cacheId, restored[0].chart.cacheId);
+    assert.equal(reopened[0].visible, false);
+    assert.ok(reopened[0].chart.data instanceof Blob);
+    assert.deepEqual(new Uint8Array(await reopened[0].chart.data.arrayBuffer()), data);
+  } finally {
+    if (original === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = original;
+  }
+});
+
+test('persistent tile cache restores exact pixels and evicts old tiles within its budget', async () => {
+  const original = globalThis.indexedDB;
+  globalThis.indexedDB = new IDBFactory();
+  const tile = color => ({ width: 1, height: 1, rgba: new Uint8ClampedArray(color) });
+  try {
+    await tileStorage.saveCachedTile('chart-a:0', tile([1, 2, 3, 4]), 8);
+    await tileStorage.saveCachedTile('chart-b:0', tile([5, 6, 7, 8]), 8);
+    assert.deepEqual([...((await tileStorage.readCachedTile('chart-a:0')).rgba)], [1, 2, 3, 4]);
+    await tileStorage.saveCachedTile('chart-b:0', tile([9, 10, 11, 12]), 8);
+    assert.deepEqual([...((await tileStorage.readCachedTile('chart-b:0')).rgba)], [9, 10, 11, 12]);
+    await tileStorage.saveCachedTile('chart-c:0', tile([13, 14, 15, 16]), 8);
+    assert.equal(await tileStorage.readCachedTile('chart-a:0'), undefined);
+    assert.deepEqual([...((await tileStorage.readCachedTile('chart-c:0')).rgba)], [13, 14, 15, 16]);
+  } finally {
+    if (original === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = original;
+  }
+});
+
+test('removing a chart removes its cached tiles without affecting other charts', async () => {
+  const original = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange };
+  globalThis.indexedDB = new IDBFactory();
+  globalThis.IDBKeyRange = IDBKeyRange;
+  const tile = { width: 1, height: 1, rgba: new Uint8ClampedArray([1, 2, 3, 4]) };
+  try {
+    await tileStorage.saveCachedTile('v1:chart-a:0:0:0', tile, 8);
+    await tileStorage.saveCachedTile('v1:chart-b:0:0:0', tile, 8);
+    await tileStorage.removeCachedChart('chart-a');
+    assert.equal(await tileStorage.readCachedTile('v1:chart-a:0:0:0'), undefined);
+    assert.ok(await tileStorage.readCachedTile('v1:chart-b:0:0:0'));
+    await tileStorage.saveCachedTile('v1:chart-c:0:0:0', tile, 8);
+    assert.ok(await tileStorage.readCachedTile('v1:chart-b:0:0:0'));
+  } finally {
+    Object.assign(globalThis, original);
+  }
+});
 
 test('streamed KAP tiles preserve pixels and filtered edges with and without row indexes', () => {
   const rows = Array.from({ length: 35 }, (_, y) => Array.from({ length: 40 }, (_, x) => (x + y * 3) % 3));
@@ -126,9 +295,82 @@ function fakeBrowser(run) {
   globalThis.Worker = Worker;
   globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: () => ({ putImageData() {} }) }) };
   globalThis.ImageData = class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };
-  try { run({ workers, maximum: () => maximum, alive: () => alive }); }
-  finally { Object.assign(globalThis, original); }
+  const cleanup = () => Object.assign(globalThis, original);
+  try {
+    const result = run({ workers, maximum: () => maximum, alive: () => alive });
+    if (result instanceof Promise) return result.finally(cleanup);
+    cleanup();
+    return result;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
+
+test('rendered tiles are reused across cache instances without starting a decoder', async () => {
+  const original = globalThis.indexedDB;
+  const originalKeyRange = globalThis.IDBKeyRange;
+  globalThis.indexedDB = new IDBFactory();
+  globalThis.IDBKeyRange = IDBKeyRange;
+  const waitFor = async (condition) => {
+    for (let i = 0; i < 200; i++) {
+      if (await condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw new Error('Timed out waiting for tile cache');
+  };
+  try {
+    await fakeBrowser(async ({ workers }) => {
+      const failures = [];
+      const data = new Blob([new Uint8Array([1])]);
+      const first = new ChartTileCache(() => {}, () => {}, () => {}, () => {}, 1024, message => failures.push(message));
+      first.beginFrame();
+      first.get('temporary-a', data, 8, 8, 0, 0, 0, 0, false, 'stable-chart');
+      first.endFrame();
+      await waitFor(() => workers.length === 1);
+      workers[0].reply();
+      await waitFor(async () => !!(await tileStorage.readCachedTile('v1:stable-chart:0:0:0')));
+      first.dispose();
+      const second = new ChartTileCache(() => {}, () => {}, () => {}, () => {}, 1024, message => failures.push(message));
+      second.beginFrame();
+      second.get('temporary-b', data, 8, 8, 0, 0, 0, 0, false, 'stable-chart');
+      second.endFrame();
+      await waitFor(() => second.tiles.size === 1);
+      assert.equal(workers.length, 1);
+      assert.deepEqual(failures, []);
+      second.removeChart('temporary-b', 'stable-chart');
+      await waitFor(async () => !(await tileStorage.readCachedTile('v1:stable-chart:0:0:0')));
+      second.dispose();
+    });
+  } finally {
+    if (original === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = original;
+    if (originalKeyRange === undefined) delete globalThis.IDBKeyRange;
+    else globalThis.IDBKeyRange = originalKeyRange;
+  }
+});
+
+test('cache access failures are reported and fall back to decoding', async () => {
+  const original = globalThis.indexedDB;
+  globalThis.indexedDB = { open() { throw new Error('storage unavailable'); } };
+  try {
+    await fakeBrowser(async ({ workers }) => {
+      const failures = [];
+      const cache = new ChartTileCache(() => {}, () => {}, () => {}, () => {}, 1024, message => failures.push(message));
+      cache.beginFrame();
+      cache.get('chart', new Blob(), 8, 8, 0, 0, 0, 0, false, 'stable-chart');
+      cache.endFrame();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      assert.match(failures[0], /storage unavailable/);
+      assert.equal(workers.length, 1);
+      workers[0].reply();
+      cache.dispose();
+    });
+  } finally {
+    if (original === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = original;
+  }
+});
 
 test('shared tile cache bounds total bytes, serializes workers and prioritizes chart coverage', () => fakeBrowser(({ workers, maximum, alive }) => {
   const errors = [];
@@ -162,6 +404,18 @@ test('shared tile cache bounds total bytes, serializes workers and prioritizes c
   assert.equal(alive(), 0);
 }));
 
+test('visible chart data is passed to the decoder as a blob without a main-thread copy', () => fakeBrowser(({ workers }) => {
+  const cache = new ChartTileCache(() => {}, () => {}, () => {}, () => {});
+  const data = new Blob([new Uint8Array(1024)]);
+  cache.beginFrame();
+  cache.get('visible', data, 8, 8, 0, 0, 0, 0);
+  assert.equal(workers.length, 0);
+  cache.endFrame();
+  assert.equal(workers[0].request.data, data);
+  workers[0].reply();
+  cache.dispose();
+}));
+
 test('obsolete decoding is cancelled and tile failures surface without retry loops', () => fakeBrowser(({ workers, maximum }) => {
   const errors = [];
   const cache = new ChartTileCache(() => {}, () => {}, (...e) => errors.push(e), () => {}, 1024);
@@ -184,6 +438,36 @@ test('obsolete decoding is cancelled and tile failures surface without retry loo
   assert.equal(maximum(), 1);
   cache.removeChart('current');
   cache.dispose();
+}));
+
+test('worker crashes report browser diagnostics and do not retry in a loop', () => fakeBrowser(({ workers }) => {
+  const errors = [];
+  const original = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args);
+  try {
+    const cache = new ChartTileCache(() => {}, () => {}, (...args) => errors.push(args), () => {}, 1024);
+    const data = new Uint8Array([1]);
+    cache.beginFrame();
+    cache.get('chart', data, 8, 8, 0, 0, 0, 0);
+    cache.endFrame();
+    const event = { message: '', filename: 'worker.js', lineno: 12 };
+    workers[0].onerror(event);
+    assert.match(errors[0][1], /without details.*browser console/);
+    assert.equal(logged[0][1], event);
+    cache.beginFrame();
+    cache.get('chart', data, 8, 8, 0, 0, 0, 0);
+    cache.endFrame();
+    assert.equal(workers.length, 1);
+    cache.beginFrame();
+    cache.get('other', data, 8, 8, 0, 0, 0, 0);
+    cache.endFrame();
+    workers[1].onerror({ message: 'Worker script failed to load' });
+    assert.deepEqual(errors[1], ['other', 'Worker script failed to load']);
+    cache.dispose();
+  } finally {
+    console.error = original;
+  }
 }));
 
 test('many charts share the 32 MiB cache without evict-and-redecode loops', () => fakeBrowser(({ workers, maximum, alive }) => {

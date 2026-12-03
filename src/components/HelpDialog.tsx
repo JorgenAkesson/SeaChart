@@ -41,7 +41,9 @@ export function HelpDialog({ onClose }: HelpDialogProps) {
             information. Use <strong>Charts</strong> in the main menu to search, enable, disable
             or remove loaded charts. Removing a chart does not delete the original file.</p>
           <p><strong>Chart visibility by zoom…</strong> in Settings controls automatic chart
-            visibility using the chart name prefix and the vertical map span in nautical miles.
+            visibility using chart scale and the vertical map span in nautical miles. Charts
+            without a valid scale are shown at every zoom and flagged in the chart list.
+            If none qualify, the least-detailed enabled charts remain visible.
             Manually disabled charts remain hidden. If a chart is missing, check its switch and
             the zoom visibility settings.</p>
 
@@ -88,10 +90,13 @@ export function HelpDialog({ onClose }: HelpDialogProps) {
           <p>Charts, waypoints, routes, tracks and settings are stored locally. Clearing app data
             or uninstalling removes them. Active navigation and demo GPS do not resume after
             restart. Storage errors are shown in the app.</p>
+          <p>Chart files are read for drawing only when needed on screen. Large charts can still
+            require substantial memory while they are being decoded. Rendered tiles are cached
+            locally to speed up repeat views, using up to 256 MiB plus database overhead.</p>
 
           <h3>Debug panel</h3>
-          <p>The <strong>Debug panel</strong> setting shows or hides the zoom slider and GPS
-            diagnostics. The GPS dot flashes for device fixes, not simulated fixes.</p>
+          <p>The <strong>Debug panel</strong> setting shows or hides the zoom slider, enabled charts
+            visible at the current zoom, and GPS diagnostics. The GPS dot flashes for device fixes, not simulated fixes.</p>
         </div>
         <div className="dialog-actions">
           <button type="button" className="primary" ref={closeRef} onClick={onClose}>Close</button>

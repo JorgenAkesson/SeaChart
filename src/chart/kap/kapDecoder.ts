@@ -228,15 +228,22 @@ export function decodeKapTile(reader: KapRowReader, level: number, tx: number, t
     const sy1 = Math.min(height, sy0 + factor);
     for (let sy = sy0; sy < sy1; sy++) {
       reader.readRow(sy, row);
-      for (let sx = sx0; sx < sx1; sx++) {
-        const color = palette[row[sx]];
-        if (!(color >>> 24)) continue;
-        const x = Math.floor((sx - sx0) / factor);
+      for (let x = 0, sx = sx0; sx < sx1; x++) {
+        const end = Math.min(sx1, sx + factor);
+        let red = 0, green = 0, blue = 0, count = 0;
+        for (; sx < end; sx++) {
+          const color = palette[row[sx]];
+          if (!(color >>> 24)) continue;
+          red += color & 0xff;
+          green += (color >>> 8) & 0xff;
+          blue += (color >>> 16) & 0xff;
+          count++;
+        }
         const i = x * 3;
-        sums[i] += color & 0xff;
-        sums[i + 1] += (color >>> 8) & 0xff;
-        sums[i + 2] += (color >>> 16) & 0xff;
-        opaque[x]++;
+        sums[i] += red;
+        sums[i + 1] += green;
+        sums[i + 2] += blue;
+        opaque[x] += count;
       }
     }
     for (let x = 0; x < tw; x++) {

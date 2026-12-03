@@ -59,26 +59,25 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Tap the chart again or use **Clear distance** to remove it. This measurement is independent of waypoint navigation,
     is not saved across app restarts, and is not for navigation.
     Dismiss the chart options menu by tapping outside it or pressing Escape.
-  - **Chart visibility by zoom…** – saved automatic visibility rules based on the character
-    count of the prefix before the first blank in the BSB catalog's `CHT/NA` value.
-    For example, `CHT/NA=SE12 Varberg,NU=123` uses only `SE12` (four characters).
-    Letters and digits both count; the name, `NU` and filename are ignored.
-    Open the `.BSB` together with its KAP panels, or download the catalog. Embedded `CHT/NA`
-    records in KAP files are also recognized.
-    Visibility follows the **vertical map span in nautical miles**, measured from the top to
-    the bottom of the canvas along a meridian, not the × zoom multiplier. Default limits:
-    one-character charts are always allowed; two-character charts appear at 30 NM or less;
-    three-character charts at 15 NM or less; four-character charts at 5 NM or less.
-    Limits are inclusive and configurable, positive and strictly decreasing with prefix length.
-    The one-character group can have a maximum NM limit instead of always being allowed.
-    Previous multiplier-based settings are replaced with these defaults, preserving the
-    enabled/disabled switch and notifying the user. Pan, zoom and screen-height changes update
-    filtering without changing the zoom-reference bounds or manual visibility.
-    Without georeferencing, only the always-allowed group qualifies for automatic visibility.
-    Charts without a 1–4 character prefix followed by a name stay hidden at every
-    zoom level while these rules are enabled.
-    Manually hidden charts stay hidden.
-  - **Debug panel** – show or hide the zoom slider and its Zoom and Vertical readouts.
+  - **Chart visibility by zoom…** – saved automatic visibility rules use the KAP header's
+    `KNP/SC` scale denominator, not filenames or chart-name prefixes. Default bands:
+    denominators at least 1,000,000 are always allowed; at least 200,000 appear at 30 NM
+    or less; at least 50,000 at 15 NM or less; smaller denominators at 5 NM or less.
+    For example, `L8-104-48-24-48_8.kap` with `SC=1470749` is an overview chart.
+    Scale thresholds and maximum vertical spans are editable, positive and strictly decreasing.
+    Band boundaries and NM limits are inclusive.
+    Visibility follows the **vertical map span in nautical miles**, not the × zoom multiplier.
+    Pan, zoom and screen-height changes update filtering without changing the zoom-reference
+    bounds or manual visibility. Charts with missing, nonpositive or nonfinite scales are
+    allowed at all zoom levels and flagged in the chart list for manual review.
+    If no enabled chart qualifies, enabled charts with the largest scale denominator remain
+    visible. Without georeferencing, only overview charts and charts without a valid scale
+    qualify unless this fallback is needed.
+    Manually disabled charts remain hidden in every case.
+    Older name-based and multiplier settings are replaced with these scale defaults, preserving
+    the enabled/disabled switch and notifying the user.
+  - **Debug panel** – show or hide the zoom slider, its Zoom and Vertical readouts, and
+    the enabled charts visible at the current zoom.
     The setting is saved between app restarts and is enabled by default. Pinch, mouse-wheel,
     and double-tap zoom and the distance scale remain available. A dot beside the Vertical readout briefly flashes
     green for each valid device GPS position update; simulated demo updates do not flash it.
@@ -176,8 +175,17 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     preserving full-resolution detail without allocating a whole-chart image. Small overview tiles
     provide coverage while detail loads. If the view exceeds the cache budget, upper layers get
     detail first; panning or zooming loads the newly needed tiles automatically.
-    This limits raster-cache memory, not total app memory: original compressed files, the screen
-    canvas, worker scratch space, and browser/GPU overhead also use memory.
+    Rendered tiles are also cached locally in the background, using at most 256 MiB of tile
+    data (plus database overhead). Older tiles are evicted as needed; removing a chart also
+    removes its cached tiles. Cached views can be reused after restarting the app. A cache error
+    is reported and charts continue to be decoded without it.
+    If chart decoding fails, the chart remains in the list and saved session; reload the app to
+    retry. Worker errors without details can be investigated in the browser console.
+    Imports read chart headers one file at a time; compressed charts are kept as file-backed
+    blobs and read into the decoder only when needed on screen. Previously saved chart bytes are
+    converted to blobs when restored. The browser manages blob storage, so this is not a hard
+    total-memory limit: the current compressed chart, screen canvas, worker scratch space,
+    and browser/GPU overhead also use memory.
     Charts that aren't north-up (rotated `REF` points) are drawn rotated.
   - Pinch / drag (touch), mouse wheel / drag (desktop), and double-tap to zoom in.
     The map has no zoom-in, zoom-out, or fit-all buttons.
@@ -238,7 +246,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
 | `src/chart/chartFile.ts`                  | Load chart files and detect their format                                        |
 | `src/chart/chartStorage.ts`               | Save and restore chart layers in local IndexedDB storage                        |
 | `src/chart/mapViewStorage.ts`             | Save and restore map centre and magnification in local storage                  |
-| `src/chart/zoomVisibility.ts`             | CHT/NA-prefix-length visibility by vertical NM span and settings validation     |
+| `src/chart/zoomVisibility.ts`             | Scale-based visibility by vertical NM span and settings validation             |
 | `src/components/ZoomVisibilityDialog.tsx` | Configure and save zoom visibility thresholds                                   |
 | `src/chart/waypoints.ts`                  | Waypoint data, validation and permanent numbering                               |
 | `src/components/WaypointsDialog.tsx`      | Create and edit saved waypoints                                                 |

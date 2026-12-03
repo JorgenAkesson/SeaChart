@@ -4,7 +4,7 @@ import { ChartTileCache } from './ChartTileCache';
 import { applyAffine, latLonToWorld, nauticalScaleBar, unwrapLon, verticalMapSpanNm, worldToLatLon, type NauticalScaleBar } from './georef';
 import { formatNavigationLine, positionChartError, predictPosition, validPosition, waypointNavigation, type ChartPosition } from './position';
 import { validWaypointPosition, type Waypoint, type WaypointPosition } from './waypoints';
-import { chartAllowedAtSpan, DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './zoomVisibility';
+import { visibleChartLayers, DEFAULT_ZOOM_VISIBILITY, type ZoomVisibilitySettings } from './zoomVisibility';
 import { isSavedMapView, type SavedMapView } from './mapViewStorage';
 import type { MovementTrack } from './tracks';
 
@@ -34,6 +34,7 @@ export class ChartViewport {
   onDraw?: (center: Point, geo: boolean, zoom: ZoomState, scaleBar?: NauticalScaleBar) => void;
   onLayerReady?: (id: string, decodeMs: number) => void;
   onLayerError?: (id: string, message: string) => void;
+  onCacheError?: (message: string) => void;
   onLoadingChange?: (count: number) => void;
   onWaypointTap?: (number: number) => void;
   onWaypointMove?: (number: number, position: WaypointPosition) => void;
@@ -55,6 +56,8 @@ export class ChartViewport {
     },
     (id, message) => this.onLayerError?.(id, message),
     (count) => this.onLoadingChange?.(count),
+    undefined,
+    (message) => this.onCacheError?.(message),
   );
   private view: ViewTransform | null = null;
   private focusPoint: Point | undefined;
@@ -148,7 +151,7 @@ export class ChartViewport {
       }
       next.push(layer);
     }
-    for (const layer of existing.values()) layer.destroy();
+    for (const layer of existing.values()) layer.destroy(true);
 
     const wasEmpty = !this.view;
     this.layers = next;
@@ -311,9 +314,7 @@ export class ChartViewport {
   }
 
   private get visibleLayers(): ChartLayer[] {
-    const verticalNm = this.verticalNm;
-    return this.layers.filter((layer) => layer.visible &&
-      chartAllowedAtSpan(layer.chart, verticalNm, this.zoomVisibility));
+    return visibleChartLayers(this.layers, this.verticalNm, this.zoomVisibility);
   }
 
   private get verticalNm(): number | undefined {

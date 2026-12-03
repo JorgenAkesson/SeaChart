@@ -6,27 +6,30 @@ export const SEA_COLOR = '#cfe6f3';
 /** Requests only visible tiles; compressed charts never become whole-image rasters. */
 export class ChartRenderer {
   private readonly id: string;
-  private readonly data: Uint8Array;
+  private readonly data: Blob | Uint8Array;
   readonly width: number;
   readonly height: number;
   private readonly cache: ChartTileCache;
+  private readonly cacheId?: string;
 
   constructor(
     id: string,
-    data: Uint8Array,
+    data: Blob | Uint8Array,
     width: number,
     height: number,
     cache: ChartTileCache,
+    cacheId?: string,
   ) {
     this.id = id;
     this.data = data;
     this.width = width;
     this.height = height;
     this.cache = cache;
+    this.cacheId = cacheId;
   }
 
-  dispose() {
-    this.cache.removeChart(this.id);
+  dispose(removeCached = false) {
+    this.cache.removeChart(this.id, removeCached ? this.cacheId : undefined);
   }
 
   draw(ctx: CanvasRenderingContext2D, m: Affine, priority: number): boolean {
@@ -43,7 +46,7 @@ export class ChartRenderer {
 
     // Keep a small whole-chart fallback while full-detail tiles arrive.
     const maxLevel = Math.max(0, Math.ceil(Math.log2(Math.max(this.width, this.height) / 128)));
-    const overview = this.cache.get(this.id, this.data, this.width, this.height, maxLevel, 0, 0, priority, true);
+    const overview = this.cache.get(this.id, this.data, this.width, this.height, maxLevel, 0, 0, priority, true, this.cacheId);
     if (overview) {
       if (aligned) ctx.drawImage(overview, m.e, m.f, this.width * m.a, this.height * m.d);
       else ctx.drawImage(overview, 0, 0, this.width, this.height);
@@ -69,7 +72,7 @@ export class ChartRenderer {
 
     for (let ty = Math.floor(ly0 / CHART_TILE_SIZE); ty * CHART_TILE_SIZE < ly1; ty++) {
       for (let tx = Math.floor(lx0 / CHART_TILE_SIZE); tx * CHART_TILE_SIZE < lx1; tx++) {
-        const tile = this.cache.get(this.id, this.data, this.width, this.height, level, tx, ty, priority + 1);
+        const tile = this.cache.get(this.id, this.data, this.width, this.height, level, tx, ty, priority + 1, false, this.cacheId);
         if (!tile) continue;
         const cx0 = tx * CHART_TILE_SIZE * fx;
         const cy0 = ty * CHART_TILE_SIZE * fy;

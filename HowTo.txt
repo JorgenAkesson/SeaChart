@@ -1,0 +1,9 @@
+Build in cmd
+
+cd C:\Dev\SeaChart
+npm run build
+npx cap sync android
+$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+cd android
+.\gradlew.bat assembleDebug
