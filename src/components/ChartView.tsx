@@ -184,6 +184,7 @@ export function ChartView({
   const [zoom, setZoom] = useState<ZoomState>({ factor: 1, min: 0.5, max: 1 });
   const [scaleBar, setScaleBar] = useState<NauticalScaleBar>();
   const [visibleLayerIds, setVisibleLayerIds] = useState<string[]>();
+  const [visibleChartLimit, setVisibleChartLimit] = useState(100);
   const [waypointError, setWaypointError] = useState<string>();
   const [cacheError, setCacheError] = useState<string>();
   const [chartMenu, setChartMenu] = useState<{
@@ -670,7 +671,7 @@ export function ChartView({
               <div className="chart-debug-charts">
                 <span>Visible charts ({visibleCharts.length})</span>
                 <ul aria-label="Visible charts">
-                  {visibleCharts.map((layer) => (
+                  {visibleCharts.slice(0, visibleChartLimit).map((layer) => (
                     <li key={layer.id}>
                       {chartTitle(layer.chart)}
                       {chartTitle(layer.chart) !== layer.chart.fileName &&
@@ -678,6 +679,11 @@ export function ChartView({
                     </li>
                   ))}
                 </ul>
+                {visibleCharts.length > visibleChartLimit && (
+                  <button type="button" onClick={() => setVisibleChartLimit((limit) => limit + 100)}>
+                    Show more visible charts ({visibleChartLimit} of {visibleCharts.length} shown)
+                  </button>
+                )}
               </div>
             </div>
           )}

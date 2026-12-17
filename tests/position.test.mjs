@@ -24,6 +24,7 @@ let App;
 let routes;
 let RoutesSettings;
 let SideMenu;
+let ChartPickerDialog;
 let tracks;
 let RouteEditor;
 let TrackSettings;
@@ -49,6 +50,7 @@ before(async () => {
   routes = await server.ssrLoadModule('/src/chart/routes.ts');
   ({ RoutesSettings } = await server.ssrLoadModule('/src/components/RoutesSettings.tsx'));
   ({ SideMenu } = await server.ssrLoadModule('/src/components/SideMenu.tsx'));
+  ({ ChartPickerDialog } = await server.ssrLoadModule('/src/components/ChartPickerDialog.tsx'));
   tracks = await server.ssrLoadModule('/src/chart/tracks.ts');
   ({ RouteEditor } = await server.ssrLoadModule('/src/components/RouteEditor.tsx'));
   ({ TrackSettings } = await server.ssrLoadModule('/src/components/TrackSettings.tsx'));
@@ -345,7 +347,7 @@ test('settings drawer contains track controls while charts, waypoints and routes
   const main = html.match(/<nav id="main-menu"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(settings && main);
   for (const text of ['Help', 'Enable demo GPS', 'Enable GPS', 'Center map on GPS position', 'Heads up',
-    'Show GPS position', 'Show GPS speed and course', 'Debug panel', 'Open chart files', 'Chart visibility by zoom',
+    'Show GPS position', 'Show GPS speed and course', 'Debug panel', 'Open charts', 'Chart visibility by zoom',
     'Record tracks', 'Tracks (0)']) {
     assert.ok(settings.includes(text), text);
     assert.ok(!main.includes(text), text);
@@ -362,6 +364,41 @@ test('settings drawer contains track controls while charts, waypoints and routes
   }));
   assert.match(settingsOpen, /id="settings-menu"[^>]*class="side-menu settings-menu open" aria-hidden="false"/);
   assert.match(settingsOpen, /id="main-menu"[^>]*aria-hidden="true"/);
+});
+
+test('chart list displays folder paths and unavailable paths', () => {
+  const html = renderToStaticMarkup(createElement(SideMenu, {
+    open: true, routes: [], waypoints: [],
+    charts: [
+      { id: '1', title: 'Folder chart', visible: true, relativePath: 'charts/nested/chart.kap' },
+      { id: '2', title: 'Older chart', visible: true },
+    ],
+  }));
+  assert.match(html, /Path: charts\/nested\/chart\.kap/);
+  assert.match(html, /Path unavailable/);
+});
+
+test('combined chart picker presents files and folders without rendering a huge list', () => {
+  const root = {
+    name: 'Charts', path: 'Charts',
+    fileIndexes: Array.from({ length: 201 }, (_, i) => i),
+    folders: [{ name: 'nested', path: 'Charts/nested', folders: [], files: [{ name: 'deep.kap', index: 200 }], fileIndexes: [200] }],
+    files: Array.from({ length: 200 }, (_, i) => ({ name: `chart-${i}.kap`, index: i })),
+  };
+  const html = renderToStaticMarkup(createElement(ChartPickerDialog, { root, onCancel() {}, onOpen() {} }));
+  assert.match(html, /aria-label="Select folder Charts\/nested"/);
+  assert.match(html, /aria-label="Select file Charts\/chart-0\.kap"/);
+  assert.doesNotMatch(html, /deep\.kap/);
+  assert.match(html, /Show more \(100 of 201 shown\)/);
+  assert.match(html, /0 files selected/);
+});
+
+test('large chart lists limit rendered rows while selecting all filtered charts remains available', () => {
+  const charts = Array.from({ length: 7000 }, (_, i) => ({ id: String(i), title: `Chart ${i}`, visible: true }));
+  const html = renderToStaticMarkup(createElement(SideMenu, { open: true, routes: [], waypoints: [], charts }));
+  assert.equal((html.match(/aria-label="Select chart Chart /g) ?? []).length, 100);
+  assert.match(html, /Show more charts \(100 of 7000 shown\)/);
+  assert.match(html, /Select all filtered charts/);
 });
 
 test('built-in help covers the app controls and safety limitations', () => {
@@ -560,6 +597,14 @@ test('debug panel lists only enabled charts visible at the current zoom', () => 
       ...props, layers: props.layers.map((item) => ({ ...item, visible: false })), showZoomPanel: true,
     }));
     assert.match(disabled, /Visible charts \(0\)/);
+    const many = renderToStaticMarkup(createElement(ChartView, {
+      ...props, layers: Array.from({ length: 7000 }, (_, i) => ({
+        id: String(i), visible: true, chart: props.layers[0].chart,
+      })), showZoomPanel: true,
+    }));
+    assert.match(many, /Visible charts \(7000\)/);
+    assert.match(many, /Show more visible charts \(100 of 7000 shown\)/);
+    assert.equal((many.match(/overview\.kap\)/g) ?? []).length, 100);
   } finally {
     if (previous === undefined) delete globalThis.document;
     else globalThis.document = previous;

@@ -142,8 +142,8 @@ export class ChartLayer {
     this.renderer = new ChartRenderer(this.id, spec.chart.data, this.width, this.height, cache, spec.chart.cacheId);
   }
 
-  destroy(removeCached = false) {
-    this.renderer?.dispose(removeCached);
+  destroy(removeCached = false, cacheRemoved = false) {
+    this.renderer?.dispose(removeCached, cacheRemoved);
     this.renderer = null;
   }
 

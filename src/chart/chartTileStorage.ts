@@ -118,6 +118,12 @@ export async function saveCachedTile(key: string, tile: KapTile, limit = DISK_TI
 }
 
 export async function removeCachedChart(cacheId: string): Promise<void> {
+  return removeCachedCharts([cacheId]);
+}
+
+export async function removeCachedCharts(cacheIds: string[]): Promise<void> {
+  if (!cacheIds.length) return;
+  const ids = new Set(cacheIds);
   const db = await openCache();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -134,11 +140,19 @@ export async function removeCachedChart(cacheId: string): Promise<void> {
           return;
         }
         let bytes = value ?? 0;
-        const prefix = `v1:${cacheId}:`;
-        const cursor = tiles.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
+        const onlyId = ids.size === 1 ? ids.values().next().value : undefined;
+        const prefix = onlyId === undefined ? undefined : `v1:${onlyId}:`;
+        const cursor = tiles.openCursor(prefix ? IDBKeyRange.bound(prefix, `${prefix}\uffff`) : undefined);
         cursor.onsuccess = () => {
           const item = cursor.result;
           if (item) {
+            const key = String(item.primaryKey);
+            const parts = key.split(':');
+            const cacheId = parts[0] === 'v1' && parts.length >= 5 ? parts.slice(1, -3).join(':') : undefined;
+            if (!cacheId || !ids.has(cacheId)) {
+              item.continue();
+              return;
+            }
             const size: unknown = (item.value as StoredTile).bytes;
             if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > bytes) {
               error = new Error('Stored chart tile size is invalid.');

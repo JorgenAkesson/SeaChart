@@ -125,7 +125,7 @@ export class ChartViewport {
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     cancelAnimationFrame(this.frame);
     this.tileCache.dispose();
-    for (const layer of this.layers) layer.destroy();
+    for (const layer of this.layers) layer.destroy(false, true);
     this.layers = [];
   }
 
@@ -156,7 +156,9 @@ export class ChartViewport {
       }
       next.push(layer);
     }
-    for (const layer of existing.values()) layer.destroy(true);
+    const removed = [...existing.values()];
+    if (removed.length) this.tileCache.removeCharts(removed.map((layer) => ({ id: layer.id, cacheId: layer.chart.cacheId })));
+    for (const layer of removed) layer.destroy(false, true);
 
     const wasEmpty = !this.view;
     this.layers = next;

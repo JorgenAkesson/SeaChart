@@ -102,7 +102,7 @@ export async function saveMovementRecording(enabled: boolean): Promise<void> {
   await saveSessionValue('movementRecording', enabled);
 }
 
-export async function loadSavedLayers(): Promise<LayerSpec[]> {
+export async function loadSavedLayers(onMigration?: () => void): Promise<LayerSpec[]> {
   const db = await openDatabase();
   try {
     return await new Promise((resolve, reject) => {
@@ -124,9 +124,13 @@ export async function loadSavedLayers(): Promise<LayerSpec[]> {
         ) {
           const layers = value as LayerSpec[];
           for (const layer of layers) {
-            layer.chart.cacheId ??= crypto.randomUUID();
+            if (!layer.chart.cacheId) {
+              layer.chart.cacheId = crypto.randomUUID();
+              onMigration?.();
+            }
             if (layer.chart.data instanceof Uint8Array) {
               layer.chart.data = new Blob([new Uint8Array(layer.chart.data)]);
+              onMigration?.();
             }
           }
           resolve(layers);

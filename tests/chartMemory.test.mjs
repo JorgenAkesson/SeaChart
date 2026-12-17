@@ -10,6 +10,7 @@ let ChartLayer;
 let chartFiles;
 let chartStorage;
 let tileStorage;
+let chartFolder;
 
 before(async () => {
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' });
@@ -19,6 +20,7 @@ before(async () => {
   chartFiles = await server.ssrLoadModule('/src/chart/chartFile.ts');
   chartStorage = await server.ssrLoadModule('/src/chart/chartStorage.ts');
   tileStorage = await server.ssrLoadModule('/src/chart/chartTileStorage.ts');
+  chartFolder = await server.ssrLoadModule('/src/chart/chartFolder.ts');
 });
 
 after(async () => { await server?.close(); });
@@ -95,6 +97,92 @@ test('file-backed imports handle longer and obfuscated headers and BSB catalogs'
   assert.equal(chartFiles.matchCatalogs([catalog, plain], []).charts[0].catalog.chart.name, 'Test');
 });
 
+test('Android folder entries become files and reject failed or incomplete reads', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalFile = globalThis.File;
+  globalThis.File = class extends Blob {
+    constructor(parts, name) { super(parts); this.name = name; }
+  };
+  const requests = [];
+  globalThis.fetch = async (uri) => {
+    requests.push(uri);
+    if (uri.endsWith('missing')) return new Response(null, { status: 404 });
+    return new Response(new Uint8Array([1, 2, 3]));
+  };
+  try {
+    const files = await chartFolder.folderEntriesToFiles([
+      { name: 'one.kap', relativePath: 'charts/one.kap', uri: 'content://root/one', size: 3 },
+      { name: 'two.bsb', relativePath: 'charts/nested/two.bsb', uri: 'content://root/nested/two' },
+    ]);
+    assert.deepEqual(files.map(({ file, relativePath }) => [file.name, file.size, relativePath]), [
+      ['one.kap', 3, 'charts/one.kap'], ['two.bsb', 3, 'charts/nested/two.bsb'],
+    ]);
+    assert.deepEqual(requests, ['content://root/one', 'content://root/nested/two']);
+    await assert.rejects(chartFolder.folderEntriesToFiles([{ name: 'missing.kap', uri: 'content://root/missing' }]), /HTTP 404/);
+    await assert.rejects(chartFolder.folderEntriesToFiles([{ name: 'short.kap', uri: 'content://root/short', size: 4 }]), /Cannot read all of short.kap/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalFile === undefined) delete globalThis.File;
+    else globalThis.File = originalFile;
+  }
+});
+
+test('canceled Android folder imports stop before reading the next file', async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    controller.abort();
+    return new Response(new Uint8Array([1]));
+  };
+  try {
+    await assert.rejects(chartFolder.folderEntriesToFiles([
+      { name: 'one.kap', uri: 'content://root/one', relativePath: 'root/one.kap' },
+      { name: 'two.kap', uri: 'content://root/two', relativePath: 'root/two.kap' },
+    ], controller.signal), { name: 'AbortError' });
+    assert.equal(requests, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('combined chart picker builds nested folders and retains distinct file indexes', () => {
+  const tree = chartFolder.buildChartFolderTree('Charts', ['Charts/empty'], [
+    { name: 'one.kap', relativePath: 'Charts/one.kap' },
+    { name: 'two.kap', relativePath: 'Charts/nested/two.kap' },
+    { name: 'one.kap', relativePath: 'Charts/nested/deeper/one.kap' },
+  ]);
+  assert.deepEqual(tree.fileIndexes, [0, 1, 2]);
+  assert.deepEqual(tree.folders.map(folder => folder.name), ['empty', 'nested']);
+  assert.deepEqual(tree.folders[0].fileIndexes, []);
+  assert.deepEqual(tree.folders[1].fileIndexes, [1, 2]);
+  assert.deepEqual(tree.folders[1].folders[0].fileIndexes, [2]);
+  assert.throws(() => chartFolder.buildChartFolderTree('Charts', [], [
+    { name: 'one.kap', relativePath: 'Other/one.kap' },
+  ]), /Invalid folder path/);
+});
+
+test('folder paths survive chart import and saved-session restoration', async () => {
+  const original = globalThis.indexedDB;
+  globalThis.indexedDB = new IDBFactory();
+  try {
+    const bytes = chartBytes([[1]], false);
+    const browserFile = Object.assign(new Blob([bytes]), { name: 'chart.kap', webkitRelativePath: 'charts/nested/chart.kap' });
+    const chart = await chartFiles.loadLocalChartFile(browserFile);
+    const androidChart = await chartFiles.loadLocalChartFile(browserFile, 'android/deeper/chart.kap');
+    const singleFile = Object.assign(new Blob([bytes]), { name: 'single.kap', webkitRelativePath: '' });
+    assert.equal((await chartFiles.loadLocalChartFile(singleFile)).relativePath, undefined);
+    assert.equal(chart.relativePath, 'charts/nested/chart.kap');
+    assert.equal(androidChart.relativePath, 'android/deeper/chart.kap');
+    await chartStorage.saveLayers([{ id: '1', visible: true, chart }]);
+    assert.equal((await chartStorage.loadSavedLayers())[0].chart.relativePath, 'charts/nested/chart.kap');
+  } finally {
+    if (original === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = original;
+  }
+});
+
 test('worker reads file-backed charts only on request, including obfuscated KAPs', async () => {
   const original = globalThis.self;
   const messages = [];
@@ -156,7 +244,9 @@ test('legacy saved chart bytes restore as blobs without changing saved metadata'
     },
   };
   try {
-    const restored = await chartStorage.loadSavedLayers();
+    let migrated = false;
+    const restored = await chartStorage.loadSavedLayers(() => { migrated = true; });
+    assert.equal(migrated, true);
     assert.equal(restored[0].id, 'legacy');
     assert.equal(restored[0].visible, false);
     assert.ok(restored[0].chart.data instanceof Blob);
@@ -210,6 +300,45 @@ test('removing a chart removes its cached tiles without affecting other charts',
     Object.assign(globalThis, original);
   }
 });
+
+test('removing thousands of chart caches uses one transaction and preserves other tiles', async () => {
+  const original = globalThis.indexedDB;
+  const db = new IDBFactory();
+  let opens = 0;
+  globalThis.indexedDB = { open(...args) { opens++; return db.open(...args); } };
+  const tile = { width: 1, height: 1, rgba: new Uint8ClampedArray([1, 2, 3, 4]) };
+  try {
+    await tileStorage.saveCachedTile('v1:chart-1:0:0:0', tile, 12);
+    await tileStorage.saveCachedTile('v1:chart-2:1:0:0', tile, 12);
+    await tileStorage.saveCachedTile('v1:keep:0:0:0', tile, 12);
+    opens = 0;
+    await tileStorage.removeCachedCharts(Array.from({ length: 7000 }, (_, i) => `chart-${i}`));
+    assert.equal(opens, 1);
+    assert.equal(await tileStorage.readCachedTile('v1:chart-1:0:0:0'), undefined);
+    assert.equal(await tileStorage.readCachedTile('v1:chart-2:1:0:0'), undefined);
+    assert.ok(await tileStorage.readCachedTile('v1:keep:0:0:0'));
+    await tileStorage.saveCachedTile('v1:new:0:0:0', tile, 12);
+    assert.ok(await tileStorage.readCachedTile('v1:keep:0:0:0'));
+  } finally {
+    if (original === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = original;
+  }
+});
+
+test('bulk removal stops all pending decoding without starting replacement workers', () => fakeBrowser(({ workers, alive }) => {
+  const loading = [];
+  const cache = new ChartTileCache(() => {}, () => {}, () => {}, count => loading.push(count));
+  cache.beginFrame();
+  for (let i = 0; i < 7000; i++) cache.get(String(i), new Blob(), 1, 1, 0, 0, 0, i);
+  cache.endFrame();
+  assert.equal(loading.at(-1), 7000);
+  assert.equal(workers.length, 1);
+  cache.removeCharts(Array.from({ length: 7000 }, (_, i) => ({ id: String(i) })));
+  assert.equal(loading.at(-1), 0);
+  assert.equal(alive(), 0);
+  assert.equal(workers.length, 1);
+  cache.dispose();
+}));
 
 test('streamed KAP tiles preserve pixels and filtered edges with and without row indexes', () => {
   const rows = Array.from({ length: 35 }, (_, y) => Array.from({ length: 40 }, (_, x) => (x + y * 3) % 3));

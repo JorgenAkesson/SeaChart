@@ -36,10 +36,13 @@ export function HelpDialog({ onClose }: HelpDialogProps) {
             routes and distance lines do not account for obstacles or safe passage.</p>
 
           <h3>Open and manage charts</h3>
-          <p>In Settings, choose <strong>Open chart files…</strong> and select BSB/KAP files on
-            your device. Select a BSB catalog together with its KAP panels to include catalog
+          <p>In Settings, choose <strong>Open charts…</strong> and grant access to a parent folder.
+            In the picker, select individual files or folders together. Selected folders include all
+            files in their subfolders. Select a BSB catalog together with its KAP panels to include catalog
             information. Use <strong>Charts</strong> in the main menu to search, enable, disable
-            or remove loaded charts. Removing a chart does not delete the original file.</p>
+            or remove loaded charts. Folder-imported charts show their relative paths; a path
+            may be unavailable for other charts. Browsers without folder selection open a file picker instead.
+            Removing a chart does not delete the original file.</p>
           <p><strong>Chart visibility by zoom…</strong> in Settings controls automatic chart
             visibility using chart scale and the vertical map span in nautical miles. Charts
             without a valid scale are shown at every zoom and flagged in the chart list.

@@ -7,7 +7,7 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
 - Top bar with a ☰ menu for waypoints, routes and charts, and a ⚙ settings drawer for
   opening chart files, GPS, display, chart visibility and track controls:
   - **Help** – read the built-in guide to charts, gestures, GPS, waypoints, routes and tracks.
-  - **Open chart files…** – pick one or more chart files stored on the tablet.
+  - **Open charts…** – choose a parent folder, then select chart files and folders together.
   - **Enable demo GPS (Varberg)** – a checkbox to simulate a sailing position on a fictional
     loop offshore near Varberg, Sweden, at approximately eight knots. When navigating to a waypoint,
     the simulated boat steers toward it with slight course variations. On arrival or when navigation
@@ -153,7 +153,14 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Enabling a chart still requires its zoom threshold to be met.
     Search by chart name (case-insensitive), select individual results or all filtered charts,
     then choose **Remove selected**. Changing the search clears the selection.
+    Long lists show 100 charts at a time; **Show more charts** reveals additional entries.
+    Selecting all filtered charts includes entries not yet shown.
+    The debug panel's visible-chart list also shows 100 entries at a time.
+    Removing all loaded charts cancels any chart imports still in progress.
     This also removes them from the saved session, but does not delete original files on the device.
+    Imports through the combined picker show each chart's path relative to the parent folder's
+    parent. Older charts or files selected directly may show **Path unavailable**;
+    reimporting them can add the path.
 - Chart view area (full-screen canvas) that renders **BSB/KAP raster charts**:
   - **Several charts can be loaded and are drawn on top of each other**, placed by their `REF`
     points in a shared Mercator coordinate system. Each chart is clipped to its `PLY` border, so
@@ -168,6 +175,11 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     incompatible view), charts are fitted. View-storage failures are reported.
   - New charts are stacked by scale (most detailed on top), and the view zooms to them.
   - Manage charts through **Charts** in the ☰ menu; there is no Charts button on the map.
+  - In Settings, **Open charts…** first requests access to a parent folder, then lets you
+    select files and folders together; selecting a
+    folder includes its files and all nested files. Unsupported files are reported. Browsers
+    without folder selection can still select individual files; browsers do not expose empty
+    folders to the picker.
   - Chart pixels are decoded on demand in a single background worker. Hidden and off-screen
     charts do not trigger decoding, and obsolete requests are cancelled when the view changes.
     Compressed chart files remain saved; no charts are automatically removed.
@@ -183,8 +195,9 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     If chart decoding fails, the chart remains in the list and saved session; reload the app to
     retry. Worker errors without details can be investigated in the browser console.
     Imports read chart headers one file at a time; compressed charts are kept as file-backed
-    blobs and read into the decoder only when needed on screen. Previously saved chart bytes are
-    converted to blobs when restored. The browser manages blob storage, so this is not a hard
+    blobs and read into the decoder only when needed on screen. Folder imports on Android first
+    copy each selected file into a browser blob. Previously saved chart bytes are converted to
+    blobs when restored. The browser manages blob storage, so this is not a hard
     total-memory limit: the current compressed chart, screen canvas, worker scratch space,
     and browser/GPU overhead also use memory.
     Charts that aren't north-up (rotated `REF` points) are drawn rotated.

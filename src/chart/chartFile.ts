@@ -10,6 +10,7 @@ export type ChartFormat = 'kap' | 'bsb' | 'unknown';
 
 export interface ChartFile {
   fileName: string;
+  relativePath?: string;
   sizeBytes: number;
   format: ChartFormat;
   /** File-backed KAP data, or normalized bytes from older saved charts and in-memory callers. */
@@ -38,7 +39,8 @@ export function loadChartFile(fileName: string, raw: Uint8Array): ChartFile {
   return { fileName, sizeBytes: raw.length, format: 'unknown', data: raw };
 }
 
-export async function loadLocalChartFile(file: File): Promise<ChartFile> {
+export async function loadLocalChartFile(file: File, folderPath?: string): Promise<ChartFile> {
+  const relativePath = folderPath || file.webkitRelativePath || undefined;
   let length = Math.min(file.size, 4096);
   let raw = new Uint8Array(await file.slice(0, length).arrayBuffer());
   if (isKapFile(raw)) {
@@ -46,7 +48,7 @@ export async function loadLocalChartFile(file: File): Promise<ChartFile> {
       const header = normalizeKapBytes(raw);
       if (findKapDataMarker(header) >= 0) {
         const kap = readKapHeader(header);
-        if (kap) return { fileName: file.name, sizeBytes: file.size, format: 'kap', data: file, kap, cacheId: crypto.randomUUID() };
+        if (kap) return { fileName: file.name, relativePath, sizeBytes: file.size, format: 'kap', data: file, kap, cacheId: crypto.randomUUID() };
         break;
       }
       if (length === file.size) break;
@@ -57,10 +59,10 @@ export async function loadLocalChartFile(file: File): Promise<ChartFile> {
     const catalogBytes = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer());
     if (isBsbCatalog(catalogBytes)) {
       const catalog = new Uint8Array(await file.arrayBuffer());
-      return { fileName: file.name, sizeBytes: file.size, format: 'bsb', data: file, bsb: parseBsbCatalog(catalog) };
+      return { fileName: file.name, relativePath, sizeBytes: file.size, format: 'bsb', data: file, bsb: parseBsbCatalog(catalog) };
     }
   }
-  return { fileName: file.name, sizeBytes: file.size, format: 'unknown', data: file };
+  return { fileName: file.name, relativePath, sizeBytes: file.size, format: 'unknown', data: file };
 }
 
 /**

@@ -28,8 +28,8 @@ export class ChartRenderer {
     this.cacheId = cacheId;
   }
 
-  dispose(removeCached = false) {
-    this.cache.removeChart(this.id, removeCached ? this.cacheId : undefined);
+  dispose(removeCached = false, cacheRemoved = false) {
+    if (!cacheRemoved) this.cache.removeChart(this.id, removeCached ? this.cacheId : undefined);
   }
 
   draw(ctx: CanvasRenderingContext2D, m: Affine, priority: number): boolean {

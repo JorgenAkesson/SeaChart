@@ -1,5 +1,5 @@
 import type { DecodeRequest, DecodeResponse } from './kap/kapWorker';
-import { readCachedTile, removeCachedChart, saveCachedTile } from './chartTileStorage';
+import { readCachedTile, removeCachedCharts, saveCachedTile } from './chartTileStorage';
 
 export const CHART_TILE_SIZE = 512;
 export const CHART_TILE_CACHE_BYTES = 32 * 1024 * 1024;
@@ -103,19 +103,26 @@ export class ChartTileCache {
   }
 
   removeChart(id: string, cacheId?: string) {
-    this.failed.delete(id);
-    for (const [key, request] of this.requests) if (request.chartId === id) this.requests.delete(key);
-    this.queue = this.queue.filter((request) => request.chartId !== id);
-    if (this.active?.chartId === id) this.stopWorker();
+    this.removeCharts([{ id, cacheId }]);
+  }
+
+  removeCharts(charts: { id: string; cacheId?: string }[]) {
+    if (!charts.length) return;
+    const ids = new Set(charts.map((chart) => chart.id));
+    for (const id of ids) this.failed.delete(id);
+    for (const [key, request] of this.requests) if (ids.has(request.chartId)) this.requests.delete(key);
+    this.queue = this.queue.filter((request) => !ids.has(request.chartId));
+    if (this.active && ids.has(this.active.chartId)) this.stopWorker();
     for (const [key, tile] of this.tiles) {
-      if (!key.startsWith(`${id}/`)) continue;
+      if (!ids.has(key.slice(0, key.indexOf('/')))) continue;
       this.release(key, tile);
     }
     this.updateLoading();
     this.next();
-    if (cacheId && !this.cacheFailed) {
-      const writes = [...(this.chartWrites.get(cacheId) ?? [])];
-      void Promise.all(writes).then(() => removeCachedChart(cacheId))
+    const cacheIds = charts.flatMap((chart) => chart.cacheId ? [chart.cacheId] : []);
+    if (cacheIds.length && !this.cacheFailed) {
+      const writes = cacheIds.flatMap((id) => [...(this.chartWrites.get(id) ?? [])]);
+      void Promise.all(writes).then(() => removeCachedCharts(cacheIds))
         .catch((e: unknown) => this.reportCacheError(e));
     }
   }

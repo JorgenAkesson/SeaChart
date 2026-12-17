@@ -29,6 +29,7 @@ interface SideMenuProps {
   charts: {
     id: string;
     title: string;
+    relativePath?: string;
     visible: boolean;
     missingScale?: boolean;
   }[];
@@ -101,6 +102,7 @@ export function SideMenu({
   waypointsReady,
 }: SideMenuProps) {
   const [search, setSearch] = useState("");
+  const [chartLimit, setChartLimit] = useState(100);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [waypointSearch, setWaypointSearch] = useState("");
   const [selectedWaypoints, setSelectedWaypoints] = useState<Set<number>>(
@@ -213,7 +215,7 @@ export function SideMenu({
           </p>
         )}
         <button className="menu-item" onClick={onOpenLocal}>
-          <span className="menu-icon">📂</span> Open chart files…
+          <span className="menu-icon">📂</span> Open charts…
         </button>
         <button className="menu-item" onClick={onZoomSettings}>
           <span className="menu-icon" aria-hidden="true">
@@ -389,6 +391,7 @@ export function SideMenu({
                   onChange={(event) => {
                     setSearch(event.target.value);
                     setSelected(new Set());
+                    setChartLimit(100);
                   }}
                   placeholder="Chart name"
                 />
@@ -439,7 +442,7 @@ export function SideMenu({
                 <span />
               </div>
             )}
-            {filteredCharts.map((chart) => (
+            {filteredCharts.slice(0, chartLimit).map((chart) => (
               <div className="menu-chart-row" key={chart.id}>
                 <label className="menu-chart-select">
                   <input
@@ -454,6 +457,7 @@ export function SideMenu({
                     }}
                   />
                   <span className="menu-chart-title">{chart.title}
+                    <span className="menu-chart-path">{chart.relativePath ? `Path: ${chart.relativePath}` : "Path unavailable"}</span>
                     {chart.missingScale && <span className="chart-scale-warning">Scale unavailable; automatic zoom filtering not applied</span>}
                   </span>
                 </label>
@@ -485,6 +489,11 @@ export function SideMenu({
                 </button>
               </div>
             ))}
+            {filteredCharts.length > chartLimit && (
+              <button className="menu-item" onClick={() => setChartLimit((limit) => limit + 100)}>
+                Show more charts ({chartLimit} of {filteredCharts.length} shown)
+              </button>
+            )}
           </details>
         )}
       </nav>

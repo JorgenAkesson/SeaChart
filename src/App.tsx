@@ -14,8 +14,15 @@ import { advanceRouteNavigation, formatRouteLength, putRoute, reconcileRouteNavi
 import { RouteEditor, type RouteDraft } from './components/RouteEditor';
 import { TrackSettings } from './components/TrackSettings';
 import { useMovementTracks } from './components/useMovementTracks';
+import { Capacitor } from '@capacitor/core';
+import { buildChartFolderTree, folderEntriesToFiles, selectAndroidChartFolder, type ChartFolderNode, type FolderEntry } from './chart/chartFolder';
+import { ChartPickerDialog } from './components/ChartPickerDialog';
 
 let nextLayerId = 1;
+
+type ChartSelection =
+  | { kind: 'android'; root: ChartFolderNode; files: FolderEntry[] }
+  | { kind: 'browser'; root: ChartFolderNode; files: File[] };
 
 /**
  * Adds charts to the layer stack (bottom to top). .BSB catalogs are linked to their KAP panels.
@@ -35,8 +42,16 @@ function addCharts(layers: LayerSpec[], files: ChartFile[]): { layers: LayerSpec
     const duplicate = next.findIndex((l) => l.chart.fileName === name && l.chart.sizeBytes === chart.sizeBytes);
     if (duplicate >= 0) {
       // Re-opening a panel together with its .BSB just adds the catalog info.
-      if (chart.catalog) next[duplicate] = { ...next[duplicate], chart: { ...next[duplicate].chart, catalog: chart.catalog } };
-      else messages.push(`${name} is already loaded.`);
+      const existing = next[duplicate];
+      next[duplicate] = {
+        ...existing,
+        chart: {
+          ...existing.chart,
+          relativePath: existing.chart.relativePath ?? chart.relativePath,
+          catalog: chart.catalog ?? existing.chart.catalog,
+        },
+      };
+      if (!chart.catalog) messages.push(`${name} is already loaded.`);
       continue;
     }
     const geo = isGeoreferenced(chart);
@@ -148,12 +163,16 @@ export default function App() {
   const [navigationSelection, setNavigationSelection] = useState<NavigationSelection>();
   const [mapViewError, setMapViewError] = useState<string>();
   const [waypointsDialog, setWaypointsDialog] = useState<{ position: WaypointPosition; addToRoute?: boolean } | { point: Waypoint } | null>(null);
+  const [chartSelection, setChartSelection] = useState<ChartSelection>();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const chartViewRef = useRef<ChartViewHandle>(null);
   /** Latest layer stack, for async handlers (downloads) that finish after other changes. */
   const layersRef = useRef(layers);
+  const restoredLayersRef = useRef<LayerSpec[] | undefined>(undefined);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const chartImports = useRef(new Set<AbortController>());
   const waypointsRef = useRef(waypoints);
   const routesRef = useRef(routes);
   const waypointWriting = useRef(false);
@@ -203,10 +222,12 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void loadSavedLayers().then((saved) => {
+    let migrated = false;
+    void loadSavedLayers(() => { migrated = true; }).then((saved) => {
       if (cancelled) return;
       const restored = saved.map((layer) => ({ ...layer, id: String(nextLayerId++) }));
       layersRef.current = restored;
+      restoredLayersRef.current = migrated ? undefined : restored;
       setLayers(restored);
       setStorageAvailable(true);
       setStorageReady(true);
@@ -220,6 +241,10 @@ export default function App() {
 
   useEffect(() => {
     if (!storageReady || !storageAvailable) return;
+    if (layers === restoredLayersRef.current) {
+      restoredLayersRef.current = undefined;
+      return;
+    }
     saveQueue.current = saveQueue.current.then(async () => {
       try {
         await saveLayers(layers);
@@ -248,13 +273,28 @@ export default function App() {
     setLayers(next);
   };
 
-  const handleLocalFiles = async (files: File[]) => {
+  const importCharts = async (selectFiles: (signal: AbortSignal) => Promise<{ file: File; relativePath?: string }[] | null>) => {
+    const controller = new AbortController();
+    chartImports.current.add(controller);
     try {
+      const files = await selectFiles(controller.signal);
+      controller.signal.throwIfAborted();
+      if (files === null) return;
+      if (!files.length) {
+        setNotices(['The selected folder contains no files.']);
+        return;
+      }
       const charts: ChartFile[] = [];
-      for (const file of files) charts.push(await loadLocalChartFile(file));
+      for (const { file, relativePath } of files) {
+        controller.signal.throwIfAborted();
+        charts.push(await loadLocalChartFile(file, relativePath));
+      }
+      controller.signal.throwIfAborted();
       add(charts);
     } catch (e) {
-      setNotices([`Cannot open chart files: ${e instanceof Error ? e.message : String(e)}`]);
+      if (!controller.signal.aborted) setNotices([`Cannot open chart files: ${e instanceof Error ? e.message : String(e)}`]);
+    } finally {
+      chartImports.current.delete(controller);
     }
   };
 
@@ -542,17 +582,53 @@ export default function App() {
         }}
         charts={[...layers].reverse().map((layer) => ({
           id: layer.id, title: chartTitle(layer.chart), visible: layer.visible,
+          relativePath: layer.chart.relativePath,
           missingScale: !chartHasValidScale(layer.chart),
         }))}
         onSetChartEnabled={(id, enabled) => updateLayers(layersRef.current.map((layer) =>
           layer.id === id ? { ...layer, visible: enabled } : layer))}
-        onRemoveCharts={(ids) => updateLayers(layersRef.current.filter((layer) => !ids.includes(layer.id)))}
+        onRemoveCharts={(ids) => {
+          const removed = new Set(ids);
+          const next = layersRef.current.filter((layer) => !removed.has(layer.id));
+          if (!next.length && chartImports.current.size) {
+            for (const controller of chartImports.current) controller.abort();
+            setNotices(['Chart imports canceled because all charts were removed.']);
+          }
+          updateLayers(next);
+        }}
         demoActive={demoActive}
         onDemoActiveChange={setDemoActive}
         onClose={() => setMenuOpen(false)}
         onOpenLocal={() => {
+          if (!storageReady) {
+            setNotices(['Saved charts are still loading. Please wait before importing charts.']);
+            return;
+          }
           setSettingsOpen(false);
-          fileInputRef.current?.click();
+          if (Capacitor.getPlatform() === 'android') {
+            const controller = new AbortController();
+            chartImports.current.add(controller);
+            void (async () => {
+              try {
+                const folder = await selectAndroidChartFolder(controller.signal);
+                if (folder) setChartSelection({
+                  kind: 'android',
+                  root: buildChartFolderTree(folder.rootName, folder.folders, folder.files),
+                  files: folder.files,
+                });
+                else settingsButtonRef.current?.focus();
+              } catch (e) {
+                if (!controller.signal.aborted) setNotices([`Cannot open chart folder: ${e instanceof Error ? e.message : String(e)}`]);
+              } finally {
+                chartImports.current.delete(controller);
+              }
+            })();
+          } else if (folderInputRef.current && 'webkitdirectory' in folderInputRef.current) {
+            folderInputRef.current.click();
+          } else {
+            setNotices(['Folder selection is not supported on this device. Select chart files instead.']);
+            fileInputRef.current?.click();
+          }
         }}
       />
 
@@ -589,6 +665,23 @@ export default function App() {
         settingsButtonRef.current?.focus();
       }} />}
 
+      {chartSelection && <ChartPickerDialog root={chartSelection.root}
+        onCancel={() => {
+          setChartSelection(undefined);
+          settingsButtonRef.current?.focus();
+        }}
+        onOpen={(indexes) => {
+          const selection = chartSelection;
+          setChartSelection(undefined);
+          settingsButtonRef.current?.focus();
+          indexes.sort((a, b) => a - b);
+          if (selection.kind === 'android') {
+            void importCharts((signal) => folderEntriesToFiles(indexes.map((index) => selection.files[index]), signal));
+          } else {
+            void importCharts(async () => indexes.map((index) => ({ file: selection.files[index] })));
+          }
+        }} />}
+
       <input
         ref={fileInputRef}
         type="file"
@@ -596,7 +689,30 @@ export default function App() {
         hidden
         onChange={(e) => {
           const files = [...(e.target.files ?? [])];
-          if (files.length) void handleLocalFiles(files);
+          if (files.length) void importCharts(async () => files.map((file) => ({ file })));
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        hidden
+        {...{ webkitdirectory: '' }}
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])];
+          if (files.length) {
+            try {
+              const rootName = files[0].webkitRelativePath.split('/')[0];
+              if (!rootName) throw new Error('The selected files do not include folder paths.');
+              const entries = files.map((file) => ({ name: file.name, relativePath: file.webkitRelativePath }));
+              setChartSelection({ kind: 'browser', root: buildChartFolderTree(rootName, [], entries), files });
+            } catch (error) {
+              setNotices([`Cannot open chart folder: ${error instanceof Error ? error.message : String(error)}`]);
+            }
+          } else {
+            setNotices(['The selected folder contains no files.']);
+          }
           e.target.value = '';
         }}
       />
