@@ -1,9 +1,15 @@
 Build in cmd
 
 cd C:\Dev\SeaChart
+cd C:\Dev\SeaChart
 npm run build
 npx cap sync android
+
 $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-cd android
-.\gradlew.bat assembleDebug
+
+# Use your cached Gradle to avoid the download certificate error
+& "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.14.3-all\10utluxaxniiv4wxiphsi49nj\gradle-8.14.3\bin\gradle.bat" -p android assembleDebug --offline
+
+AIS site
+https://openwaters.io/api/ais/#quick-start

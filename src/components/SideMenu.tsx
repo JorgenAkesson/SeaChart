@@ -11,6 +11,7 @@ interface SideMenuProps {
   onCloseSettings: () => void;
   onOpenLocal: () => void;
   onOpenHelp: () => void;
+  onAisSettings: () => void;
   demoActive: boolean;
   onDemoActiveChange: (enabled: boolean) => void;
   gpsEnabled: boolean;
@@ -63,6 +64,7 @@ export function SideMenu({
   onCloseSettings,
   onOpenLocal,
   onOpenHelp,
+  onAisSettings,
   demoActive,
   onDemoActiveChange,
   gpsEnabled,
@@ -216,6 +218,9 @@ export function SideMenu({
         )}
         <button className="menu-item" onClick={onOpenLocal}>
           <span className="menu-icon">📂</span> Open charts…
+        </button>
+        <button type="button" className="menu-item" onClick={onAisSettings}>
+          <span className="menu-icon" aria-hidden="true">≋</span> AIS connection…
         </button>
         <button className="menu-item" onClick={onZoomSettings}>
           <span className="menu-icon" aria-hidden="true">

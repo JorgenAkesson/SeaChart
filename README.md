@@ -8,6 +8,57 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
   opening chart files, GPS, display, chart visibility and track controls:
   - **Help** – read the built-in guide to charts, gestures, GPS, waypoints, routes and tracks.
   - **Open charts…** – choose a parent folder, then select chart files and folders together.
+  - **AIS connection…** – choose a local TCP receiver or **Online AIS (OpenWaters)**.
+    Local TCP remains the default. Online AIS uses the anonymous personal-use WebSocket API at
+    `wss://ais.openwaters.io/v1/stream`, without an account or token, on Android and browsers.
+    Open a georeferenced WGS84 chart and enable AIS to subscribe to its visible map area; pan or
+    zoom to update that subscription on the same socket. Rotated views and date-line crossings
+    are supported. Coverage is capped to the central area within 100 square degrees, or the
+    service's smaller advertised limit. Connection status and boat count appear in the map's
+    **Debug panel**, including any limited coverage. Errors remain visible
+    beside the map even when the debug panel is hidden. Source credits are in the AIS connection modal.
+    The service receives the subscribed geographic area and your network address, not chart
+    files, GPS fixes, or local NMEA. No receiver data is uploaded and targets are kept only in memory.
+    Live position reports update boats immediately. A fresh snapshot is requested every 10 seconds
+    on the same WebSocket to recover missed updates without clearing the current boats.
+    **AIS debug info** in the connection modal shows fresh boat count, received position updates,
+    receive time/interval and report time. Its GPS-style dot flashes on accepted position updates,
+    not refresh requests, static messages or duplicate/older online reports. Diagnostics reset on disconnect.
+    Snapshots and live reports retain original position timestamps; older replayed positions
+    and static messages cannot refresh a stale position. Improbable large jumps are rejected.
+    Boat details show the AIS name, length and beam (width) in metres when static reports provide them.
+    Opening an online boat's details also requests `/v1/vessels/{mmsi}` to fill in its name, call sign,
+    flag and AIS dimensions. Only the selected MMSI is sent; closing the popup cancels the lookup.
+    Lookup errors are shown in the popup, and its positions still come only from the live stream.
+    Older static snapshots can fill missing metadata without refreshing or rewinding the position.
+    The same source exclusion applies to vessel-detail lookups.
+    Missing, incomplete or capped dimensions show as unavailable; auxiliary craft mother-ship identifiers
+    are not treated as dimensions.
+    Connection failures use 10–60 second retry backoff; service/policy errors stop retries until
+    settings are saved again. Backgrounding, disabling, changing sources or disconnecting clears
+    online boats. Online coverage may be incomplete and anonymous access is non-commercial only.
+    **Online AIS data sources** in the AIS connection modal links the provider and upstream licenses.
+    The `aisstream` upstream is excluded because no reuse terms are published.
+    See the [OpenWaters API](https://openwaters.io/api/ais/#quick-start) and
+    [licenses and attribution](https://openwaters.io/ais/faq/license/).
+    For a local TCP NMEA 0183 receiver (Android only):
+    First join the receiver's Wi-Fi network using Android settings. The default host is
+    `192.168.1.100` and port is `2000`, as in the
+    [Quark-elec setup guide](https://www.quark-elec.com/qa-wifi-connection-troubleshooting/).
+    On a router network, enter the address assigned to the receiver. AIS is disabled by default;
+    enabled connections run while the app is visible and retry every three seconds after failure.
+    The socket uses the Wi-Fi network, including networks without Internet access.
+    Purple course-oriented symbols (circles when course is unknown) and name/MMSI labels show received
+    boats on compatible georeferenced WGS84 charts. Tap a symbol for name, MMSI, speed in knots,
+    true course, and last position time. The next map tap closes the AIS details without selecting
+    another boat or zooming; dragging does not close them. All received boats in the map view are shown, without a
+    distance filter. No AIS-catcher Internet feed is contacted, and no NMEA data is transmitted.
+    Position messages 1/2/3, 18/19, and 27 and vessel names from 5/19/24 are supported, including
+    checksummed multipart sentences. Own-vessel VDO and other message types are ignored.
+    Invalid AIS data and connection errors are reported. Boats clear on disconnect/backgrounding;
+    positions expire after ten minutes without a position update. At most 2,000 targets are retained.
+    Browsers cannot open raw TCP sockets and report this limitation.
+    **AIS may be incomplete, delayed, or inaccurate. Do not use SeaChart for navigation or collision avoidance.**
   - **Enable demo GPS (Varberg)** – a checkbox to simulate a sailing position on a fictional
     loop offshore near Varberg, Sweden, at approximately eight knots. When navigating to a waypoint,
     the simulated boat steers toward it with slight course variations. On arrival or when navigation
@@ -78,7 +129,8 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
     Older name-based and multiplier settings are replaced with these scale defaults, preserving
     the enabled/disabled switch and notifying the user.
   - **Debug panel** – show or hide the zoom slider, its Zoom and Vertical readouts, and
-    the enabled charts visible at the current zoom.
+    the enabled charts visible at the current zoom. The visible-chart list starts collapsed;
+    tap its heading to expand or collapse it.
     The setting is saved between app restarts and is enabled by default. Pinch, mouse-wheel,
     and double-tap zoom and the distance scale remain available. A dot beside the Vertical readout briefly flashes
     green for each valid device GPS position update; simulated demo updates do not flash it.

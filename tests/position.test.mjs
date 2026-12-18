@@ -68,6 +68,7 @@ function makeViewport() {
   const viewport = Object.create(ChartViewport.prototype);
   viewport.zoomVisibility = zoomVisibility.DEFAULT_ZOOM_VISIBILITY;
   viewport.waypoints = [];
+  viewport.aisTargets = [];
   viewport.routeWaypointNumbers = [];
   viewport.routePathNumbers = [];
   viewport.tracks = [];
@@ -580,10 +581,14 @@ test('debug panel lists only enabled charts visible at the current zoom', () => 
       ],
       zoomVisibility: zoomVisibility.DEFAULT_ZOOM_VISIBILITY,
       positionMode: 'off', waypoints: [],
+      onlineAisStatus: 'OpenWaters connected.',
     };
     const shown = renderToStaticMarkup(createElement(ChartView, { ...props, showZoomPanel: true }));
     const hidden = renderToStaticMarkup(createElement(ChartView, { ...props, showZoomPanel: false }));
     assert.match(shown, /Visible charts \(1\)/);
+    assert.match(shown, /OpenWaters connected\. \(0 boats\)/);
+    assert.doesNotMatch(hidden, /OpenWaters connected/);
+    assert.match(shown, /<details class="chart-debug-charts"><summary>Visible charts \(1\)<\/summary>/);
     assert.match(shown, /overview\.kap\)/);
     assert.doesNotMatch(shown, /detail\.kap|harbour\.kap/);
     assert.doesNotMatch(hidden, /aria-label="Visible charts"/);
@@ -1296,6 +1301,55 @@ test('viewport updates NM scale on zoom, pan and resize and suppresses it for un
   }
 });
 
+test('AIS symbols and hit tests follow map rotation and date-line wrapping and hide stale or incompatible targets', () => {
+  const operations = [];
+  const ctx = {
+    setTransform() {}, fillRect() {}, save() {}, restore() {}, beginPath() {}, closePath() {},
+    moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {}, strokeText() {},
+    rotate: angle => operations.push(['rotate', angle]),
+    fillText: text => operations.push(['label', text]),
+  };
+  const viewport = makeViewport();
+  viewport.canvas = { width: 400, height: 400, getContext: () => ctx };
+  viewport.size = { w: 200, h: 200 };
+  viewport.view = { scale: 100, ox: -17900, oy: 100 };
+  viewport.rotation = -Math.PI / 2;
+  viewport.layers = [{ visible: true, geo: true, density: 1000, chart: layer('WGS84').chart,
+    bounds: { x0: 179, x1: 181, y0: -1, y1: 1 }, draw: () => true }];
+  viewport.zoomVisibility = { ...zoomVisibility.DEFAULT_ZOOM_VISIBILITY, enabled: false };
+  viewport.requestDraw = () => {};
+  viewport.canvas.getBoundingClientRect = () => ({ left: 0, top: 0 });
+  const target = { mmsi: '265123456', name: 'Sea test', latitude: 0, longitude: -179.5,
+    course: 90, positionAt: Date.now(), receivedAt: Date.now() };
+  const oldWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  try {
+    viewport.setAisTargets([target]);
+    viewport.draw();
+    assert.ok(operations.some(op => op[0] === 'label' && op[1] === 'Sea test'));
+    assert.ok(operations.some(op => op[0] === 'rotate' && op[1] === 0));
+    const screen = viewport.worldToScreen(georef.latLonToWorld(0, 180.5));
+    assert.equal(viewport.aisAt(screen)?.mmsi, target.mmsi);
+    const bounds = viewport.getAisBounds();
+    assert.ok(bounds[1] >= 179 && bounds[3] <= 181 && bounds[3] > 180);
+    assert.ok(bounds[0] < 0 && bounds[2] > 0);
+    viewport.rotation = 0;
+    assert.ok(viewport.getAisBounds().every((value, index) => Math.abs(value - bounds[index]) < 1e-8));
+    viewport.rotation = -Math.PI / 2;
+    operations.length = 0;
+    viewport.setAisTargets([{ ...target, positionAt: Date.now() - 600001 }]);
+    viewport.draw();
+    assert.equal(viewport.aisAt(screen), undefined);
+    assert.equal(operations.some(op => op[0] === 'label'), false);
+    viewport.setAisTargets([target]);
+    viewport.layers[0].chart = layer('NAD83').chart;
+    viewport.draw();
+    assert.equal(viewport.getAisBounds(), undefined);
+    assert.equal(viewport.aisAt(screen), undefined);
+    assert.equal(operations.some(op => op[0] === 'label'), false);
+  } finally { if (oldWindow === undefined) delete globalThis.window; else globalThis.window = oldWindow; }
+});
+
 test('draws course-oriented boats at the fix, uses a dot without course, and hides invalid fixes', () => {
   const operations = [];
   const ctx = {
@@ -2003,7 +2057,6 @@ test('chart and waypoint taps preserve drag, pinch, double-tap and cancelled ges
     assert.equal(zooms, 1);
     assert.deepEqual(selected, [1]);
     assert.equal(chartTaps.length, 1);
-
     viewport.cancelTap();
     for (let i = 0; i < 2; i++) {
       viewport.onPointerDown(event('pointerdown', 70, 100));
@@ -2088,6 +2141,31 @@ test('chart and waypoint taps preserve drag, pinch, double-tap and cancelled ges
     await delay(400);
     assert.deepEqual(selected, [1]);
     assert.equal(chartTaps.length, 1);
+    viewport.cancelTap();
+    const aisSelections = [];
+    viewport.setAisTargets([{ mmsi: '265123456', latitude: 0, longitude: -179.5,
+      positionAt: Date.now(), receivedAt: Date.now() }]);
+    viewport.onAisTap = mmsi => aisSelections.push(mmsi);
+    tap();
+    await delay(400);
+    assert.deepEqual(aisSelections, ['265123456']);
+    let dismissals = 0;
+    viewport.onMapTap = () => { dismissals++; return true; };
+    const previousZooms = zooms;
+    for (const x of [150, 70]) {
+      viewport.onPointerDown(event('pointerdown', x));
+      viewport.onPointerUp(event('pointerup', x));
+    }
+    await delay(400);
+    assert.equal(dismissals, 2);
+    assert.deepEqual(aisSelections, ['265123456']);
+    assert.equal(zooms, previousZooms);
+    viewport.onPointerDown(event('pointerdown', 70));
+    viewport.onPointerMove(event('pointermove', 100));
+    viewport.onPointerUp(event('pointerup', 100));
+    viewport.onPointerDown(event('pointerdown', 70));
+    viewport.onPointerUp(event('pointercancel', 70));
+    assert.equal(dismissals, 2);
   } finally {
     viewport.destroy();
     if (oldWindow === undefined) delete globalThis.window;

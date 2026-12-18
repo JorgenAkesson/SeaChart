@@ -839,6 +839,25 @@ button {
   flex-direction: column;
 }
 
+.ais-target-card,
+.ais-connection-status {
+  position: absolute;
+  bottom: calc(72px + env(safe-area-inset-bottom));
+  max-width: min(280px, calc(100% - 24px));
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--chart-readout-background);
+  color: var(--navy);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  font-size: 13px;
+  z-index: 2;
+}
+
+.ais-connection-status { left: 12px; pointer-events: none; }
+.ais-data-sources { pointer-events: auto; }
+.ais-data-sources[open] { max-height: 220px; overflow: auto; }
+.ais-target-card { right: 12px; display: grid; gap: 4px; max-height: calc(100% - 96px); overflow-y: auto; }
+
 .chart-picker-tree {
   min-height: 0;
   overflow: auto;

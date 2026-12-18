@@ -38,8 +38,15 @@ import {
   saveMapView,
   type SavedMapView,
 } from "../chart/mapViewStorage";
+import { hasFreshAisPosition, type AisTarget } from "../chart/ais";
+import type { AisBounds } from "../chart/openWaters";
+import { AisBoatDetails } from "./AisBoatDetails";
+const NO_AIS_TARGETS: AisTarget[] = [];
 
 interface ChartViewProps {
+  aisTargets?: AisTarget[];
+  onlineAisStatus?: string;
+  onAisBounds?: (bounds: AisBounds | undefined) => void;
   ref?: Ref<ChartViewHandle>;
   /** Chart layers, bottom to top. */
   layers: LayerSpec[];
@@ -119,6 +126,9 @@ export function MapScale({ scaleBar }: { scaleBar: NauticalScaleBar }) {
 }
 
 export function ChartView({
+  aisTargets = NO_AIS_TARGETS,
+  onlineAisStatus,
+  onAisBounds,
   ref,
   layers,
   onLayersChange,
@@ -156,6 +166,8 @@ export function ChartView({
   const gpsUpdateRef = useRef<HTMLSpanElement>(null);
   const lastGpsUpdateRef = useRef<ChartPosition | undefined>(undefined);
   const viewportRef = useRef<ChartViewport | null>(null);
+  const aisBoundsRef = useRef(onAisBounds);
+  useEffect(() => { aisBoundsRef.current = onAisBounds; }, [onAisBounds]);
   const errorRef = useRef(onLayerError);
   const mapViewErrorRef = useRef(onMapViewError);
   const waypointTapRef = useRef(onEditWaypoint);
@@ -193,6 +205,10 @@ export function ChartView({
     y: number;
   }>();
   const [distanceTarget, setDistanceTarget] = useState<WaypointPosition>();
+  const [aisMmsi, setAisMmsi] = useState<string>();
+  const aisTarget = aisTargets.find(target => target.mmsi === aisMmsi && hasFreshAisPosition(target));
+  const aisDetailsOpenRef = useRef(false);
+  useEffect(() => { aisDetailsOpenRef.current = !!aisTarget; }, [aisTarget]);
   const effectiveLayers = useMemo(
     () => {
       const visible = visibleLayerIds
@@ -318,6 +334,14 @@ export function ChartView({
       canvasRef.current!,
       containerRef.current!,
     );
+    viewport.onAisTap = setAisMmsi;
+    viewport.onMapTap = () => {
+      if (!aisDetailsOpenRef.current) return false;
+      aisDetailsOpenRef.current = false;
+      setAisMmsi(undefined);
+      return true;
+    };
+    viewport.onAisBounds = bounds => aisBoundsRef.current?.(bounds);
     let lastSaved = initialMapView.current
       ? JSON.stringify(initialMapView.current)
       : undefined;
@@ -414,6 +438,8 @@ export function ChartView({
       viewportRef.current = null;
     };
   }, []);
+
+  useEffect(() => { viewportRef.current?.setAisTargets(aisTargets); }, [aisTargets]);
 
   useEffect(() => {
     viewportRef.current?.setZoomVisibility(zoomVisibility);
@@ -524,6 +550,8 @@ export function ChartView({
   return (
     <div className="chart-view" ref={containerRef}>
       <canvas ref={canvasRef} className="chart-canvas" />
+      {aisTarget && <AisBoatDetails key={aisTarget.mmsi} target={aisTarget} online={onlineAisStatus !== undefined}
+        onClose={() => setAisMmsi(undefined)} />}
       {cacheError && (
         <div className="toast" role="alert" onClick={() => setCacheError(undefined)}>
           {cacheError}
@@ -668,8 +696,13 @@ export function ChartView({
                   )}
                 </span>
               )}
-              <div className="chart-debug-charts">
-                <span>Visible charts ({visibleCharts.length})</span>
+              {onlineAisStatus && (
+                <div role="status" className="chart-gps-diagnostics">
+                  {onlineAisStatus} ({aisTargets.filter(target => hasFreshAisPosition(target)).length} boats)
+                </div>
+              )}
+              <details className="chart-debug-charts">
+                <summary>Visible charts ({visibleCharts.length})</summary>
                 <ul aria-label="Visible charts">
                   {visibleCharts.slice(0, visibleChartLimit).map((layer) => (
                     <li key={layer.id}>
@@ -684,7 +717,7 @@ export function ChartView({
                     Show more visible charts ({visibleChartLimit} of {visibleCharts.length} shown)
                   </button>
                 )}
-              </div>
+              </details>
             </div>
           )}
           {geo && <div className="crosshair" />}

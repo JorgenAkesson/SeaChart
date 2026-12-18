@@ -17,6 +17,10 @@ import { useMovementTracks } from './components/useMovementTracks';
 import { Capacitor } from '@capacitor/core';
 import { buildChartFolderTree, folderEntriesToFiles, selectAndroidChartFolder, type ChartFolderNode, type FolderEntry } from './chart/chartFolder';
 import { ChartPickerDialog } from './components/ChartPickerDialog';
+import { DEFAULT_AIS_SETTINGS, hasFreshAisPosition, loadAisSettings, saveAisSettings, type AisSettings } from './chart/ais';
+import { useAisConnection } from './components/useAisConnection';
+import { AisSettingsDialog } from './components/AisSettingsDialog';
+import type { AisBounds } from './chart/openWaters';
 
 let nextLayerId = 1;
 
@@ -72,6 +76,15 @@ function addCharts(layers: LayerSpec[], files: ChartFile[]): { layers: LayerSpec
 }
 
 export default function App() {
+  const [aisConfig, setAisConfig] = useState<{ settings: AisSettings; error?: string }>(() => {
+    try { return { settings: loadAisSettings() }; }
+    catch (e) { return { settings: DEFAULT_AIS_SETTINGS, error: `Cannot restore AIS settings: ${e instanceof Error ? e.message : String(e)}. AIS is disabled.` }; }
+  });
+  const [aisBounds, setAisBounds] = useState<AisBounds>();
+  const ais = useAisConnection(aisConfig.settings, aisBounds);
+  const updateAisBounds = (bounds: AisBounds | undefined) => setAisBounds(current =>
+    current === bounds || (current && bounds && current.every((value, index) => value === bounds[index])) ? current : bounds);
+  const [aisSettingsOpen, setAisSettingsOpen] = useState(false);
   const movement = useMovementTracks();
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -409,6 +422,9 @@ export default function App() {
         )}
         {storageReady && zoomSettingsReady ? (
           <ChartView ref={chartViewRef} layers={layers} onLayersChange={updateLayers} onLayerError={handleLayerError}
+            aisTargets={ais.targets}
+            onlineAisStatus={aisConfig.settings.enabled && aisConfig.settings.source === 'openwaters' ? ais.status : undefined}
+            onAisBounds={updateAisBounds}
             positionMode={positionMode} zoomVisibility={zoomVisibility}
             followGps={positionView.followGps} headsUp={positionView.headsUp}
             onDisableHeadsUp={() => changePositionView('headsUp', false)}
@@ -501,6 +517,7 @@ export default function App() {
 
       <SideMenu
         open={menuOpen}
+        onAisSettings={() => { setSettingsOpen(false); setAisSettingsOpen(true); }}
         settingsOpen={settingsOpen}
         onCloseSettings={() => setSettingsOpen(false)}
         onOpenHelp={() => {
@@ -631,6 +648,21 @@ export default function App() {
           }
         }}
       />
+
+      {(aisConfig.settings.enabled || aisConfig.error) &&
+        (aisConfig.settings.source !== 'openwaters' || aisConfig.error || ais.error) && <div className="ais-connection-status">
+        {aisConfig.settings.source !== 'openwaters' && <div role="status">{ais.status} ({ais.targets.filter(target => hasFreshAisPosition(target)).length} boats)</div>}
+        {(aisConfig.error || ais.error) && <div role="alert">{aisConfig.error || ais.error}</div>}
+      </div>}
+      {aisSettingsOpen && <AisSettingsDialog settings={aisConfig.settings} status={ais.status} error={aisConfig.error || ais.error}
+        diagnostics={ais.diagnostics} boatCount={ais.targets.filter(target => hasFreshAisPosition(target)).length}
+        onCancel={() => { setAisSettingsOpen(false); settingsButtonRef.current?.focus(); }}
+        onSave={(settings) => {
+          saveAisSettings(settings);
+          setAisConfig({ settings });
+          setAisSettingsOpen(false);
+          settingsButtonRef.current?.focus();
+        }} />}
 
       {waypointsDialog && (
         <WaypointsDialog store={waypoints}

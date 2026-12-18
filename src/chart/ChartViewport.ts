@@ -9,6 +9,8 @@ import { isSavedMapView, type SavedMapView } from './mapViewStorage';
 import type { MovementTrack } from './tracks';
 import { selectChartCoverage, type CoverageSelection } from './chartCoverage';
 import type { Polygon } from 'polygon-clipping';
+import { hasFreshAisPosition, type AisTarget } from './ais';
+import type { AisBounds } from './openWaters';
 
 /** Maximum zoom: device-independent pixels per chart pixel of the most detailed chart. */
 const MAX_PIXEL_ZOOM = 16;
@@ -40,6 +42,10 @@ export class ChartViewport {
   onCacheError?: (message: string) => void;
   onLoadingChange?: (count: number) => void;
   onWaypointTap?: (number: number) => void;
+  onAisTap?: (mmsi: string) => void;
+  /** Return true to consume a short map tap before selection or double-tap zoom. */
+  onMapTap?: () => boolean;
+  onAisBounds?: (bounds: AisBounds | undefined) => void;
   onWaypointMove?: (number: number, position: WaypointPosition) => void;
   onWaypointMoveError?: (message: string) => void;
   onChartTap?: (clientX: number, clientY: number) => void;
@@ -71,6 +77,7 @@ export class ChartViewport {
   private lastCourse: number | undefined;
   private rotation = 0;
   private waypoints: Waypoint[] = [];
+  private aisTargets: AisTarget[] = [];
   private routeWaypointNumbers: number[] = [];
   private routePathNumbers: number[] = [];
   private tracks: MovementTrack[] = [];
@@ -362,6 +369,35 @@ export class ChartViewport {
     this.updatePositionView(true);
   }
 
+  setAisTargets(targets: AisTarget[]) {
+    this.aisTargets = targets;
+    this.requestDraw();
+  }
+
+  private aisAt(point: Point): AisTarget | undefined {
+    if (!this.view || positionChartError(this.visibleLayers)) return undefined;
+    let nearest: AisTarget | undefined;
+    let distance = 22;
+    for (const target of this.aisTargets) {
+      if (!hasFreshAisPosition(target)) continue;
+      const screen = this.worldToScreen(this.positionWorld({ latitude: target.latitude!, longitude: target.longitude! }));
+      const delta = Math.hypot(screen.x - point.x, screen.y - point.y);
+      if (delta < distance) { nearest = target; distance = delta; }
+    }
+    return nearest;
+  }
+
+  getAisBounds(): AisBounds | undefined {
+    if (!this.view || !this.size.w || !this.size.h || positionChartError(this.visibleLayers)) return undefined;
+    const points = [
+      this.screenToWorld({ x: 0, y: 0 }), this.screenToWorld({ x: this.size.w, y: 0 }),
+      this.screenToWorld({ x: 0, y: this.size.h }), this.screenToWorld({ x: this.size.w, y: this.size.h }),
+    ];
+    const latitudes = points.map(point => worldToLatLon(point.x, point.y).lat);
+    return [Math.min(...latitudes), Math.min(...points.map(point => point.x)),
+      Math.max(...latitudes), Math.max(...points.map(point => point.x))];
+  }
+
   setPosition(position: ChartPosition | undefined, simulated = false): boolean {
     const updated = position !== this.position;
     this.position = position;
@@ -499,6 +535,7 @@ export class ChartViewport {
   }
 
   private draw() {
+    this.onAisBounds?.(this.getAisBounds());
     const ctx = this.canvas.getContext('2d');
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
@@ -539,6 +576,35 @@ export class ChartViewport {
     }
     this.tileCache.endFrame();
     const compatible = !positionChartError(visibleLayers);
+    if (compatible) {
+      for (const target of this.aisTargets) {
+        if (!hasFreshAisPosition(target)) continue;
+        const { x, y } = this.worldToScreen(this.positionWorld({ latitude: target.latitude!, longitude: target.longitude! }));
+        if (x < 0 || y < 0 || x > this.size.w || y > this.size.h) continue;
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
+        ctx.rotate((target.course ?? 0) * Math.PI / 180 + this.rotation);
+        ctx.beginPath();
+        if (target.course === undefined) ctx.arc(0, 0, 7, 0, Math.PI * 2);
+        else { ctx.moveTo(0, -12); ctx.lineTo(7, 8); ctx.lineTo(0, 5); ctx.lineTo(-7, 8); ctx.closePath(); }
+        ctx.fillStyle = '#a348b5';
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.font = '12px sans-serif';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#fff';
+        ctx.fillStyle = '#552064';
+        const label = target.name ?? target.mmsi;
+        ctx.strokeText(label, x + 12, y + 4);
+        ctx.fillText(label, x + 12, y + 4);
+        ctx.restore();
+      }
+    }
     if (compatible && this.tracks.length > 0) {
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -861,6 +927,10 @@ export class ChartViewport {
       this.lastTap = null;
       return;
     }
+    if (this.onMapTap?.()) {
+      this.cancelTap();
+      return;
+    }
     const last = this.lastTap;
     if (last && now - last.t < DOUBLE_TAP_MS && Math.hypot(tap.x - last.x, tap.y - last.y) < 40) {
       this.lastTap = null;
@@ -868,6 +938,14 @@ export class ChartViewport {
     } else {
       this.lastTap = { x: tap.x, y: tap.y, t: now };
       const waypoint = this.waypointAt(tap);
+      const ais = !waypoint && this.aisAt(tap);
+      if (ais) {
+        this.tapTimer = setTimeout(() => {
+          this.tapTimer = undefined;
+          if (this.aisAt(tap)?.mmsi === ais.mmsi) this.onAisTap?.(ais.mmsi);
+        }, DOUBLE_TAP_MS);
+        return;
+      }
       if (!waypoint) return;
       this.tapTimer = setTimeout(() => {
         this.tapTimer = undefined;

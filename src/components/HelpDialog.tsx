@@ -36,6 +36,30 @@ export function HelpDialog({ onClose }: HelpDialogProps) {
             routes and distance lines do not account for obstacles or safe passage.</p>
 
           <h3>Open and manage charts</h3>
+          <p>For Internet AIS, choose <strong>Online AIS (OpenWaters)</strong> in <strong>AIS connection…</strong>.
+            Anonymous personal use needs no token. The app sends the visible geographic map area to OpenWaters,
+            limited to the central area within the service's allowance, but does not upload charts, GPS fixes or
+            receiver data. Open a georeferenced WGS84 chart and enable AIS. Pan or zoom to update coverage.
+            See <strong>Online AIS data sources</strong> inside the AIS connection modal for attribution and licenses.
+            Online boats use the same symbols and details as receiver boats; older snapshot positions are not
+            treated as new. Live reports update positions as they arrive, and snapshots refresh every 10 seconds.
+            Online AIS works in browsers and Android with Internet access.</p>
+          <p><strong>AIS debug info</strong> inside the connection modal shows fresh boats, received position
+            update count, last receive time, receive interval and position report time for the saved connection.
+            The dot flashes on received position updates, not snapshot requests, static data or duplicate/older
+            online reports. Diagnostics reset on disconnect.</p>
+          <p>Use <strong>AIS connection…</strong> in Settings to receive nearby boats from a Wi-Fi NMEA 0183
+            receiver in the Android app. Join its Wi-Fi network first, then enable TCP with the receiver's host
+            and port (Quark-elec defaults: 192.168.1.100:2000). Purple symbols and name/MMSI labels appear on
+            georeferenced WGS84 charts. Tap a boat for its details; the next map tap closes the box.
+            Details include the reported name, length and beam (width) in metres; missing or incomplete
+            dimensions are unavailable until a usable static report arrives.
+            For online boats, opening details looks up the selected MMSI to obtain the name, call sign,
+            flag and AIS dimensions. This does not replace live positions. Lookup failures are shown
+            in the popup; details from excluded sources remain unavailable.
+            The app retries interrupted connections
+            while visible; disconnected boats are cleared and positions expire after ten minutes.
+            AIS is incomplete and may be inaccurate. It is not a collision-avoidance or navigation aid.</p>
           <p>In Settings, choose <strong>Open charts…</strong> and grant access to a parent folder.
             In the picker, select individual files or folders together. Selected folders include all
             files in their subfolders. Select a BSB catalog together with its KAP panels to include catalog
@@ -99,7 +123,9 @@ export function HelpDialog({ onClose }: HelpDialogProps) {
 
           <h3>Debug panel</h3>
           <p>The <strong>Debug panel</strong> setting shows or hides the zoom slider, enabled charts
-            visible at the current zoom, and GPS diagnostics. The GPS dot flashes for device fixes, not simulated fixes.</p>
+            visible at the current zoom, GPS diagnostics, and enabled OpenWaters connection status and boat count.
+            AIS errors remain beside the map; source credits are in the AIS connection modal. Tap <strong>Visible charts</strong> to expand
+            or collapse the list; it starts collapsed. The GPS dot flashes for device fixes, not simulated fixes.</p>
         </div>
         <div className="dialog-actions">
           <button type="button" className="primary" ref={closeRef} onClick={onClose}>Close</button>
