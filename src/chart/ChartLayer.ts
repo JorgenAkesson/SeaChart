@@ -10,7 +10,8 @@ import {
   type Affine,
   type Point,
 } from './georef';
-import { decodeKapInWorker } from './kap/decodeKapInWorker';
+import type { ChartTileCache } from './ChartTileCache';
+import polygonClipping, { type MultiPolygon, type Polygon } from 'polygon-clipping';
 
 /** A chart in the layer stack, as managed by the app. */
 export interface LayerSpec {
@@ -19,11 +20,25 @@ export interface LayerSpec {
   visible: boolean;
 }
 
-/** Maps world coordinates to CSS pixels: screen = offset + world * scale. */
+/** Scales/translates world coordinates, then rotates around the screen centre. */
 export interface ViewTransform {
   scale: number;
   ox: number;
   oy: number;
+  rotation?: number;
+}
+
+export function viewToDevice(view: ViewTransform, width: number, height: number, dpr: number): Affine {
+  const c = Math.cos(view.rotation ?? 0);
+  const s = Math.sin(view.rotation ?? 0);
+  const x = view.ox * dpr - width / 2;
+  const y = view.oy * dpr - height / 2;
+  const k = view.scale * dpr;
+  return {
+    a: k * c, b: k * s, c: -k * s, d: k * c,
+    e: width / 2 + c * x - s * y,
+    f: height / 2 + s * x + c * y,
+  };
 }
 
 export interface Bounds {
@@ -64,7 +79,7 @@ function polygonArea(points: Point[]): number {
 export const isGeoreferenced = (chart: ChartFile) => !!chart.kap && !!fitPixelToWorld(chart.kap.refs);
 
 /**
- * One chart in the layer stack: decodes the raster in a worker and draws it into world
+ * One chart in the layer stack: draws on-demand raster tiles into world
  * coordinates, clipped to the chart border (PLY) so its margins don't cover other charts.
  */
 export class ChartLayer {
@@ -77,15 +92,15 @@ export class ChartLayer {
   readonly toWorld: Affine;
   /** World bounding box of the charted area. */
   readonly bounds: Bounds;
+  readonly coverage: MultiPolygon;
   /** Chart pixels per world unit. */
   readonly density: number;
   visible = true;
   renderer: ChartRenderer | null = null;
   decodeMs?: number;
   private readonly clip?: Point[];
-  private readonly abort = new AbortController();
 
-  constructor(spec: LayerSpec, onReady: (layer: ChartLayer) => void, onError: (layer: ChartLayer, message: string) => void) {
+  constructor(spec: LayerSpec, cache: ChartTileCache) {
     this.id = spec.id;
     this.chart = spec.chart;
     this.visible = spec.visible;
@@ -100,12 +115,15 @@ export class ChartLayer {
     this.density = 1 / Math.sqrt(Math.abs(this.toWorld.a * this.toWorld.d - this.toWorld.b * this.toWorld.c));
 
     const m = this.toWorld;
-    const raster = boundsOf([
+    const rasterPoints = [
       applyAffine(m, 0, 0),
       applyAffine(m, this.width, 0),
-      applyAffine(m, 0, this.height),
       applyAffine(m, this.width, this.height),
-    ]);
+      applyAffine(m, 0, this.height),
+    ];
+    const raster = boundsOf(rasterPoints);
+    const polygon = (points: Point[]): Polygon => [points.map(({ x, y }) => [x, y])];
+    this.coverage = [polygon(rasterPoints)];
     this.bounds = raster;
 
     if (this.geo && kap.border.length >= 3) {
@@ -117,44 +135,36 @@ export class ChartLayer {
       if (inter.x1 > inter.x0 && inter.y1 > inter.y0 && polygonArea(poly) > rasterArea * 0.05) {
         this.clip = poly;
         this.bounds = inter;
+        this.coverage = polygonClipping.intersection(this.coverage, polygon(poly));
       }
     }
 
-    decodeKapInWorker(spec.chart.data, this.abort.signal)
-      .then((decoded) => {
-        if (this.abort.signal.aborted) return;
-        this.renderer = new ChartRenderer(decoded);
-        this.decodeMs = decoded.decodeMs;
-        onReady(this);
-      })
-      .catch((e: unknown) => {
-        if (!this.abort.signal.aborted) onError(this, e instanceof Error ? e.message : String(e));
-      });
+    this.renderer = new ChartRenderer(this.id, spec.chart.data, this.width, this.height, cache, spec.chart.cacheId);
   }
 
-  destroy() {
-    this.abort.abort();
-    this.renderer?.dispose();
+  destroy(removeCached = false, cacheRemoved = false) {
+    this.renderer?.dispose(removeCached, cacheRemoved);
     this.renderer = null;
   }
 
   setVisible(visible: boolean) {
     if (visible === this.visible) return;
     this.visible = visible;
-    if (!visible) this.renderer?.clearCache();
   }
 
   /** Draws the layer; returns false if another frame is needed to complete it. */
-  draw(ctx: CanvasRenderingContext2D, view: ViewTransform, dpr: number, deadline: number): boolean {
+  draw(ctx: CanvasRenderingContext2D, view: ViewTransform, dpr: number, priority: number): boolean {
     if (!this.visible || !this.renderer) return true;
-    const k = view.scale * dpr;
-    const toDevice: Affine = { a: k, b: 0, c: 0, d: k, e: view.ox * dpr, f: view.oy * dpr };
-
-    // Skip charts outside the view.
     const { width, height } = ctx.canvas;
+    const toDevice = viewToDevice(view, width, height, dpr);
+
+    // Test all rotated corners, not just the north-up bounds.
     const b = this.bounds;
-    if (b.x1 * k + toDevice.e < 0 || b.x0 * k + toDevice.e > width) return true;
-    if (b.y1 * k + toDevice.f < 0 || b.y0 * k + toDevice.f > height) return true;
+    const projected = boundsOf([
+      applyAffine(toDevice, b.x0, b.y0), applyAffine(toDevice, b.x1, b.y0),
+      applyAffine(toDevice, b.x0, b.y1), applyAffine(toDevice, b.x1, b.y1),
+    ]);
+    if (projected.x1 < 0 || projected.x0 > width || projected.y1 < 0 || projected.y0 > height) return true;
 
     ctx.save();
     if (this.clip) {
@@ -167,7 +177,7 @@ export class ChartLayer {
       ctx.closePath();
       ctx.clip();
     }
-    const complete = this.renderer.draw(ctx, composeAffine(toDevice, this.toWorld), deadline);
+    const complete = this.renderer.draw(ctx, composeAffine(toDevice, this.toWorld), priority);
     ctx.restore();
     return complete;
   }

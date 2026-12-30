@@ -1,6 +1,6 @@
 import { isBsbCatalog, parseBsbCatalog, sameFileName, type BsbCatalog, type BsbPanel } from './bsb/bsbCatalog';
-import { isKapFile, normalizeKapBytes, readKapHeader } from './kap/kapDecoder';
-import { recordField, type KapHeader } from './kap/kapHeader';
+import { findKapDataMarker, isKapFile, normalizeKapBytes, readKapHeader } from './kap/kapDecoder';
+import type { KapHeader } from './kap/kapHeader';
 
 export type { KapHeader } from './kap/kapHeader';
 export type { BsbCatalog, BsbPanel } from './bsb/bsbCatalog';
@@ -10,10 +10,13 @@ export type ChartFormat = 'kap' | 'bsb' | 'unknown';
 
 export interface ChartFile {
   fileName: string;
+  relativePath?: string;
   sizeBytes: number;
   format: ChartFormat;
-  /** File contents; for KAP files with NO1 obfuscation this is the de-obfuscated data. */
-  data: Uint8Array;
+  /** File-backed KAP data, or normalized bytes from older saved charts and in-memory callers. */
+  data: Blob | Uint8Array;
+  /** Stable identity for this chart's disposable rendered-tile cache. */
+  cacheId?: string;
   kap?: KapHeader;
   /** For .BSB files: the parsed catalog. */
   bsb?: BsbCatalog;
@@ -23,11 +26,6 @@ export interface ChartFile {
 
 export const chartTitle = (chart: ChartFile) =>
   chart.kap?.name ?? chart.catalog?.panel.name ?? chart.bsb?.name ?? chart.fileName;
-
-export function chartDetailCode(chart: ChartFile): string | undefined {
-  const name = chart.catalog?.chart.name ?? chart.bsb?.name ?? recordField(chart.kap?.records ?? {}, 'CHT', 'NA');
-  return name?.trim().match(/^(\S+)\s+\S/)?.[1];
-}
 
 export function loadChartFile(fileName: string, raw: Uint8Array): ChartFile {
   if (isKapFile(raw)) {
@@ -41,38 +39,30 @@ export function loadChartFile(fileName: string, raw: Uint8Array): ChartFile {
   return { fileName, sizeBytes: raw.length, format: 'unknown', data: raw };
 }
 
-async function fetchChartFile(url: string): Promise<ChartFile> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`);
-  const data = new Uint8Array(await response.arrayBuffer());
-  const fileName = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'chart');
-  return loadChartFile(fileName, data);
-}
-
-/**
- * Downloads a chart file. For a .BSB catalog, the KAP panels it lists are downloaded from the
- * same location too (file name case varies between servers, so a few spellings are tried).
- * Panels that can't be downloaded are left out; `matchCatalogs` reports them as missing.
- */
-export async function downloadChartFiles(url: string): Promise<ChartFile[]> {
-  const first = await fetchChartFile(url);
-  if (!first.bsb) return [first];
-  const panels = await Promise.all(
-    first.bsb.panels.map(async (panel) => {
-      const name = panel.fileName.split(/[\\/]/).pop()!;
-      const variants = [...new Set([name, name.toUpperCase(), name.toLowerCase()])];
-      for (const variant of variants) {
-        try {
-          const file = await fetchChartFile(new URL(encodeURIComponent(variant), url).href);
-          if (file.format === 'kap') return { ...file, fileName: name };
-        } catch {
-          // Try the next spelling.
-        }
+export async function loadLocalChartFile(file: File, folderPath?: string): Promise<ChartFile> {
+  const relativePath = folderPath || file.webkitRelativePath || undefined;
+  let length = Math.min(file.size, 4096);
+  let raw = new Uint8Array(await file.slice(0, length).arrayBuffer());
+  if (isKapFile(raw)) {
+    while (true) {
+      const header = normalizeKapBytes(raw);
+      if (findKapDataMarker(header) >= 0) {
+        const kap = readKapHeader(header);
+        if (kap) return { fileName: file.name, relativePath, sizeBytes: file.size, format: 'kap', data: file, kap, cacheId: crypto.randomUUID() };
+        break;
       }
-      return undefined;
-    }),
-  );
-  return [first, ...panels.filter((p) => p !== undefined)];
+      if (length === file.size) break;
+      length = Math.min(file.size, length * 2);
+      raw = new Uint8Array(await file.slice(0, length).arrayBuffer());
+    }
+  } else {
+    const catalogBytes = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer());
+    if (isBsbCatalog(catalogBytes)) {
+      const catalog = new Uint8Array(await file.arrayBuffer());
+      return { fileName: file.name, relativePath, sizeBytes: file.size, format: 'bsb', data: file, bsb: parseBsbCatalog(catalog) };
+    }
+  }
+  return { fileName: file.name, relativePath, sizeBytes: file.size, format: 'unknown', data: file };
 }
 
 /**

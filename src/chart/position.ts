@@ -27,19 +27,35 @@ function formatBearing(bearing: number | undefined): string {
   return bearing === undefined ? '—' : `${Math.round(bearing) % 360}°`;
 }
 
-export function formatNavigation(reading: NavigationReading): string {
+export function formatPositionMotion(position?: ChartPosition): { heading: string; speed: string } {
+  const course = position?.course;
+  const speed = position?.speed;
+  const knots = speed !== undefined ? speed / (1852 / 3600) : undefined;
+  return {
+    heading: course !== undefined && Number.isFinite(course) && course >= 0 && course < 360
+      ? `${formatBearing(course)}T` : '—',
+    speed: speed !== undefined && speed >= 0 && knots !== undefined && Number.isFinite(knots)
+      ? `${knots.toFixed(1)} kn` : '—',
+  };
+}
+
+export function formatNavigation(reading: NavigationReading, distanceLabel = 'Distance'): string {
   const bearing = `${formatBearing(reading.bearing)}${reading.bearing === undefined ? '' : ' true'}`;
-  return `Course ${bearing} · Distance ${reading.distanceNm.toFixed(3)} NM`;
+  return `Course ${bearing} · ${distanceLabel} ${reading.distanceNm.toFixed(3)} NM`;
 }
 
 export function formatNavigationLine(reading: NavigationReading): string {
-  return `${formatBearing(reading.bearing)}${reading.bearing === undefined ? '' : 'T'} · ${reading.distanceNm.toFixed(3)} NM`;
+  return `${formatBearing(reading.bearing)}${reading.bearing === undefined ? '' : 'T'} ${reading.distanceNm.toFixed(3)} NM`;
 }
 
 /** Distance and constant true bearing along the shortest rhumb line. */
 export function waypointNavigation(position: ChartPosition, waypoint: WaypointPosition, now = Date.now()):
   NavigationReading | undefined {
-  if (!validPosition(position, now) || !validWaypointPosition(waypoint)) return undefined;
+  return validPosition(position, now) ? rhumbNavigation(position, waypoint) : undefined;
+}
+
+export function rhumbNavigation(position: WaypointPosition, waypoint: WaypointPosition): NavigationReading | undefined {
+  if (!validWaypointPosition(position) || !validWaypointPosition(waypoint)) return undefined;
   const radians = Math.PI / 180;
   const lat1 = position.latitude * radians;
   const lat2 = waypoint.latitude * radians;
