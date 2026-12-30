@@ -11,6 +11,7 @@ interface SideMenuProps {
   onCloseSettings: () => void;
   onOpenLocal: () => void;
   onOpenHelp: () => void;
+  onConvertImage?: () => void;
   onAisSettings: () => void;
   demoActive: boolean;
   onDemoActiveChange: (enabled: boolean) => void;
@@ -64,6 +65,7 @@ export function SideMenu({
   onCloseSettings,
   onOpenLocal,
   onOpenHelp,
+  onConvertImage,
   onAisSettings,
   demoActive,
   onDemoActiveChange,
@@ -219,6 +221,9 @@ export function SideMenu({
         <button className="menu-item" onClick={onOpenLocal}>
           <span className="menu-icon">📂</span> Open charts…
         </button>
+        {onConvertImage && <button type="button" className="menu-item" onClick={onConvertImage}>
+          <span className="menu-icon" aria-hidden="true">▣</span> Convert image to chart…
+        </button>}
         <button type="button" className="menu-item" onClick={onAisSettings}>
           <span className="menu-icon" aria-hidden="true">≋</span> AIS connection…
         </button>

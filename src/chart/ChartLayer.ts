@@ -122,7 +122,11 @@ export class ChartLayer {
       applyAffine(m, 0, this.height),
     ];
     const raster = boundsOf(rasterPoints);
-    const polygon = (points: Point[]): Polygon => [points.map(({ x, y }) => [x, y])];
+    const polygon = (points: Point[]): Polygon => {
+      const ring = points.map(({ x, y }) => [x, y] as [number, number]);
+      ring.push(ring[0]);
+      return [ring];
+    };
     this.coverage = [polygon(rasterPoints)];
     this.bounds = raster;
 

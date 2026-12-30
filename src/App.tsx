@@ -21,6 +21,7 @@ import { DEFAULT_AIS_SETTINGS, hasFreshAisPosition, loadAisSettings, saveAisSett
 import { useAisConnection } from './components/useAisConnection';
 import { AisSettingsDialog } from './components/AisSettingsDialog';
 import type { AisBounds } from './chart/openWaters';
+import { ImageChartDialog } from './components/ImageChartDialog';
 
 let nextLayerId = 1;
 
@@ -88,6 +89,7 @@ export default function App() {
   const movement = useMovementTracks();
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [imageChartOpen, setImageChartOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [layers, setLayers] = useState<LayerSpec[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
@@ -517,6 +519,7 @@ export default function App() {
 
       <SideMenu
         open={menuOpen}
+        onConvertImage={Capacitor.isNativePlatform() ? undefined : () => { setSettingsOpen(false); setImageChartOpen(true); }}
         onAisSettings={() => { setSettingsOpen(false); setAisSettingsOpen(true); }}
         settingsOpen={settingsOpen}
         onCloseSettings={() => setSettingsOpen(false)}
@@ -654,6 +657,10 @@ export default function App() {
         {aisConfig.settings.source !== 'openwaters' && <div role="status">{ais.status} ({ais.targets.filter(target => hasFreshAisPosition(target)).length} boats)</div>}
         {(aisConfig.error || ais.error) && <div role="alert">{aisConfig.error || ais.error}</div>}
       </div>}
+      {imageChartOpen && <ImageChartDialog onClose={() => {
+        setImageChartOpen(false);
+        settingsButtonRef.current?.focus();
+      }} />}
       {aisSettingsOpen && <AisSettingsDialog settings={aisConfig.settings} status={ais.status} error={aisConfig.error || ais.error}
         diagnostics={ais.diagnostics} boatCount={ais.targets.filter(target => hasFreshAisPosition(target)).length}
         onCancel={() => { setAisSettingsOpen(false); settingsButtonRef.current?.focus(); }}

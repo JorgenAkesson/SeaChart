@@ -8,6 +8,18 @@ Android tablet app for viewing sea charts, built with **React + TypeScript (Vite
   opening chart files, GPS, display, chart visibility and track controls:
   - **Help** – read the built-in guide to charts, gestures, GPS, waypoints, routes and tracks.
   - **Open charts…** – choose a parent folder, then select chart files and folders together.
+  - **Convert image to chart…** – in a desktop browser, open a local image, crop the map,
+    enter its top-left and bottom-left WGS84 coordinates, and save a `.kap` file. The left
+    longitudes must match; remaining corners are calculated assuming north-up Mercator projection
+    and square pixels. Use only images you
+    have permission to convert; source metadata and attribution are not retained. The selected
+    area keeps its full pixel resolution. KAP uses at most 127 opaque colours; the converter
+    chooses a palette from the image and blends transparency with white. Browser and device
+    memory can limit the image sizes that can be converted. Image labels and depth
+    markings remain pixels, not independently selectable chart data. Positioning depends on the
+    manually entered coordinates and assumptions above. It is not for navigation.
+    Supported browsers show a save-file picker; other browsers request a download and use their
+    download settings. This feature is not supported in the Android app.
   - **AIS connection…** – choose a local TCP receiver or **Online AIS (OpenWaters)**.
     Local TCP remains the default. Online AIS uses the anonymous personal-use WebSocket API at
     `wss://ais.openwaters.io/v1/stream`, without an account or token, on Android and browsers.

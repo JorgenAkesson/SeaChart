@@ -350,7 +350,9 @@ export class ChartViewport {
       this.screenToWorld({ x: this.size.w, y: this.size.h }),
       this.screenToWorld({ x: 0, y: this.size.h }),
     ];
-    const viewport: Polygon = [corners.map(({ x, y }) => [x, y])];
+    const ring = corners.map(({ x, y }) => [x, y] as [number, number]);
+    ring.push(ring[0]);
+    const viewport: Polygon = [ring];
     const selection = selectChartCoverage(this.layers, viewport, this.verticalNm, this.zoomVisibility);
     this.coverageCache = { layers: this.layers, key, selection };
     return selection;
